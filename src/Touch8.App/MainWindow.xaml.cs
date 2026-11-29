@@ -26,6 +26,7 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<MediaCommand, Button> mediaTargets = [];
     private readonly LyricPlayback lyrics = new();
     private readonly DispatcherQueueTimer timer;
+    private readonly T1TouchBar touchBar;
     private BarLayout layout = LayoutSettings.Load();
     private SystemVolume? audio;
     private VolumeState volume;
@@ -34,6 +35,9 @@ public sealed partial class MainWindow : Window
     private TimeSpan nextVolumePoll;
     private BarFrame? lastFrame;
     private Pointer? activePointer;
+    private bool displayConnected;
+    private bool physicalTouchActive;
+    private MediaCommand? physicalMediaCommand;
     private float pointerX;
     private float pointerY;
     private float? pointerPressure;
@@ -46,6 +50,11 @@ public sealed partial class MainWindow : Window
         AppWindow.Resize(new(1040, 565));
         CreateSlotTargets();
         CreateMediaTargets();
+        var queue = DispatcherQueue;
+        touchBar = new(
+            (connected, text) => queue.TryEnqueue(() => UpdateHardwareStatus(DisplayStatus, "T1 显示", connected, text)),
+            (connected, text) => queue.TryEnqueue(() => UpdateHardwareStatus(TouchStatus, "T1 触摸", connected, text)),
+            touch => queue.TryEnqueue(() => HandleHardwareTouch(touch)));
         timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromMilliseconds(33);
         timer.Tick += (_, _) => Tick();
@@ -60,7 +69,7 @@ public sealed partial class MainWindow : Window
     private void Tick()
     {
         var elapsed = clock.Elapsed;
-        if (activePointer is not null)
+        if (activePointer is not null || physicalTouchActive)
             ApplyVolume(volumeGesture.Move(pointerX, pointerY, pointerPressure, elapsed));
         else if (elapsed >= nextVolumePoll)
         {
@@ -81,6 +90,7 @@ public sealed partial class MainWindow : Window
 
             lastFrame = frame;
             PreviewCanvas.Invalidate();
+            touchBar.Show(frame);
         }
 
         string volumeText = volumeAvailable
@@ -162,7 +172,7 @@ public sealed partial class MainWindow : Window
         {
             var key = BarGeometry.MediaKeyBounds(group, command);
             PositionTarget(button, key, scaleX, scaleY);
-            bool covered = slider is { } bounds && key.Left < bounds.Right && key.Right > bounds.Left;
+            bool covered = IsCovered(key, slider);
             button.Visibility = covered ? Visibility.Collapsed : Visibility.Visible;
             button.IsEnabled = controls.IsEnabled(command);
             string label = command switch
@@ -176,6 +186,9 @@ public sealed partial class MainWindow : Window
             ToolTipService.SetToolTip(button, label);
         }
     }
+
+    private static bool IsCovered(SKRect key, SKRect? slider) =>
+        slider is { } bounds && key.Left < bounds.Right && key.Right > bounds.Left;
 
     private static void PositionTarget(Button button, SKRect bounds, double scaleX, double scaleY)
     {
@@ -231,6 +244,7 @@ public sealed partial class MainWindow : Window
     private void ApplyLayout(BarLayout next)
     {
         layout = next;
+        CancelHardwareTouch();
         volumeGesture.Cancel();
         UpdateSlotLabels();
         ArrangeSlotTargets();
@@ -254,7 +268,8 @@ public sealed partial class MainWindow : Window
 
     private void EditModeClicked(object sender, RoutedEventArgs args)
     {
-        volumeGesture.Cancel();
+        if (!physicalTouchActive)
+            volumeGesture.Cancel();
         SlotTargets.Visibility = Editing ? Visibility.Visible : Visibility.Collapsed;
         PlaySurface.Visibility = Editing ? Visibility.Collapsed : Visibility.Visible;
         ModeHelp.Text = Editing
@@ -266,7 +281,7 @@ public sealed partial class MainWindow : Window
     private void PreviewPointerPressed(object sender, PointerRoutedEventArgs args)
     {
         var point = args.GetCurrentPoint(PlaySurface);
-        if (activePointer is not null || !point.IsInContact ||
+        if (activePointer is not null || physicalTouchActive || !point.IsInContact ||
             (point.PointerDeviceType == PointerDeviceType.Mouse && !point.Properties.IsLeftButtonPressed))
             return;
 
@@ -274,10 +289,7 @@ public sealed partial class MainWindow : Window
         if (PlaySurface.CapturePointer(args.Pointer))
         {
             activePointer = args.Pointer;
-            var slot = BarGeometry.HitTest(layout, pointerX, pointerY);
-            BarSlot? volumeSlot = slot.HasValue && layout[slot.Value] == BarComponent.Volume ? slot : null;
-            ApplyVolume(volumeGesture.Press(layout, volumeSlot, pointerX, pointerY, pointerPressure, volume.Level,
-                clock.Elapsed));
+            PressVolume();
             Tick();
             args.Handled = true;
         }
@@ -299,8 +311,7 @@ public sealed partial class MainWindow : Window
             return;
 
         UpdatePointer(args.GetCurrentPoint(PlaySurface));
-        ApplyVolume(volumeGesture.Move(pointerX, pointerY, pointerPressure, clock.Elapsed));
-        volumeGesture.Release(pointerX, pointerY);
+        ReleaseVolume();
         activePointer = null;
         PlaySurface.ReleasePointerCapture(args.Pointer);
         Tick();
@@ -323,6 +334,98 @@ public sealed partial class MainWindow : Window
         pointerY = (float)(point.Position.Y * BarGeometry.Height / Math.Max(1, PlaySurface.ActualHeight));
         pointerPressure = point.IsInContact && point.PointerDeviceType != PointerDeviceType.Mouse
             ? point.Properties.Pressure : null;
+    }
+
+    private void PressVolume()
+    {
+        var slot = BarGeometry.HitTest(layout, pointerX, pointerY);
+        BarSlot? volumeSlot = slot is { } hit && layout[hit] == BarComponent.Volume ? hit : null;
+        ApplyVolume(volumeGesture.Press(layout, volumeSlot, pointerX, pointerY, pointerPressure, volume.Level,
+            clock.Elapsed));
+    }
+
+    private void ReleaseVolume()
+    {
+        ApplyVolume(volumeGesture.Move(pointerX, pointerY, pointerPressure, clock.Elapsed));
+        volumeGesture.Release(pointerX, pointerY);
+    }
+
+    private void UpdateHardwareStatus(TextBlock target, string label, bool connected, string text)
+    {
+        if (closed)
+            return;
+
+        string value = $"{label} · {text}";
+        if (target.Text != value)
+            target.Text = value;
+        if (target == DisplayStatus)
+            displayConnected = connected;
+        if (!connected)
+            CancelHardwareTouch();
+    }
+
+    private void CancelHardwareTouch()
+    {
+        if (!physicalTouchActive)
+            return;
+
+        physicalTouchActive = false;
+        physicalMediaCommand = null;
+        volumeGesture.Cancel();
+    }
+
+    private void HandleHardwareTouch(TouchBarTouch touch)
+    {
+        if (closed || !displayConnected || activePointer is not null)
+            return;
+
+        if (touch.Phase != TouchBarTouchPhase.Pressed && !physicalTouchActive)
+            return;
+
+        pointerX = touch.X;
+        pointerY = touch.Y;
+        pointerPressure = null;
+        var mediaKey = HardwareMediaKey(touch.X, touch.Y);
+        switch (touch.Phase)
+        {
+            case TouchBarTouchPhase.Pressed:
+                physicalTouchActive = true;
+                physicalMediaCommand = mediaKey;
+                if (physicalMediaCommand is null)
+                    PressVolume();
+                break;
+            case TouchBarTouchPhase.Moved:
+                if (physicalMediaCommand != mediaKey)
+                    physicalMediaCommand = null;
+                break;
+            case TouchBarTouchPhase.Released:
+                if (physicalMediaCommand is { } command && command == mediaKey)
+                    _ = lyrics.SendMediaCommandAsync(command);
+                else
+                    ReleaseVolume();
+                physicalTouchActive = false;
+                physicalMediaCommand = null;
+                break;
+        }
+
+        Tick();
+    }
+
+    private MediaCommand? HardwareMediaKey(float x, float y)
+    {
+        if (BarGeometry.HitTest(layout, x, y) is not { } slot || layout[slot] != BarComponent.MediaControls)
+            return null;
+
+        var group = BarGeometry.Bounds(layout, slot);
+        SKRect? slider = volumeGesture.Panel is { } panel ? BarGeometry.SliderBounds(layout, panel.Slot) : null;
+        foreach (var command in mediaTargets.Keys)
+        {
+            var key = BarGeometry.MediaKeyBounds(group, command);
+            if (key.Contains(x, y) && !IsCovered(key, slider) && lyrics.MediaControls.IsEnabled(command))
+                return command;
+        }
+
+        return null;
     }
 
     private void ReadVolume()
@@ -355,13 +458,14 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void OnClosed(object sender, WindowEventArgs args)
+    private async void OnClosed(object sender, WindowEventArgs args)
     {
         closed = true;
         timer.Stop();
         lyrics.Dispose();
         audio?.Dispose();
         renderer.Dispose();
+        await touchBar.DisposeAsync();
     }
 
     private static string SlotName(BarSlot slot) => slot switch

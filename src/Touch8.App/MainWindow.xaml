@@ -48,6 +48,13 @@
                         </Grid>
                     </Border>
 
+                    <StackPanel Spacing="4">
+                        <TextBlock x:Name="DisplayStatus" Text="T1 显示 · 正在检测…" FontSize="12"
+                                   TextWrapping="Wrap" Foreground="{StaticResource SecondaryBrush}" />
+                        <TextBlock x:Name="TouchStatus" Text="T1 触摸 · 正在检测…" FontSize="12"
+                                   TextWrapping="Wrap" Foreground="{StaticResource SecondaryBrush}" />
+                    </StackPanel>
+
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
