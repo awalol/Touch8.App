@@ -6,13 +6,14 @@ namespace Touch8.Windows;
 
 public sealed class T1TouchBar : IAsyncDisposable
 {
-    private static readonly TimeSpan FrameInterval = TimeSpan.FromMilliseconds(33);
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(2);
     private readonly CancellationTokenSource stop = new();
+    private readonly SemaphoreSlim frameAvailable = new(0, 1);
     private readonly Task displayWorker;
     private readonly Task touchWorker;
     private FrameSnapshot? latest;
+    private int framePending;
 
     public T1TouchBar(Action<bool, string> displayStatus, Action<bool, string> touchStatus,
         Action<TouchBarTouch> touch)
@@ -21,7 +22,16 @@ public sealed class T1TouchBar : IAsyncDisposable
         touchWorker = Task.Run(() => RunTouchAsync(touchStatus, touch, stop.Token));
     }
 
-    public void Show(BarFrame frame) => Volatile.Write(ref latest, new(frame with { Editing = false }));
+    public void Show(BarFrame frame)
+    {
+        var displayFrame = frame with { Editing = false };
+        if (Volatile.Read(ref latest)?.Frame == displayFrame)
+            return;
+
+        Volatile.Write(ref latest, new(displayFrame));
+        if (Interlocked.Exchange(ref framePending, 1) == 0)
+            frameAvailable.Release();
+    }
 
     private async Task RunDisplayAsync(Action<bool, string> status, CancellationToken token)
     {
@@ -36,27 +46,29 @@ public sealed class T1TouchBar : IAsyncDisposable
 
             using var handle = T1Device.OpenDisplay(path);
             using var buffer = new T1FrameBuffer();
-            using var timer = new PeriodicTimer(FrameInterval);
             BarFrame? rendered = null;
             long lastTransfer = 0;
-            do
+            while (!token.IsCancellationRequested)
             {
-                if (Volatile.Read(ref latest) is not { } snapshot)
-                    continue;
-
-                bool full = rendered is null || Stopwatch.GetElapsedTime(lastTransfer) >= RefreshInterval;
-                if (full || rendered != snapshot.Frame)
+                if (Volatile.Read(ref latest) is { } snapshot)
                 {
-                    if (buffer.Send(handle, snapshot.Frame, full))
+                    bool full = rendered is null || Stopwatch.GetElapsedTime(lastTransfer) >= RefreshInterval;
+                    if (full || rendered != snapshot.Frame)
                     {
-                        lastTransfer = Stopwatch.GetTimestamp();
-                        if (rendered is null)
-                            status(true, "已连接（2170 × 60）");
-                    }
+                        if (buffer.Send(handle, snapshot.Frame, full))
+                        {
+                            lastTransfer = Stopwatch.GetTimestamp();
+                            if (rendered is null)
+                                status(true, "已连接（2170 × 60）");
+                        }
 
-                    rendered = snapshot.Frame;
+                        rendered = snapshot.Frame;
+                    }
                 }
-            } while (await timer.WaitForNextTickAsync(token));
+
+                if (await frameAvailable.WaitAsync(RefreshInterval, token))
+                    Volatile.Write(ref framePending, 0);
+            }
         }, token);
     }
 
@@ -126,6 +138,7 @@ public sealed class T1TouchBar : IAsyncDisposable
         }
         finally
         {
+            frameAvailable.Dispose();
             stop.Dispose();
         }
     }

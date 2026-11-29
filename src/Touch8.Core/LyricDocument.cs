@@ -34,19 +34,20 @@ public readonly record struct LyricFrame(LyricSweep? Current, LyricSweep? Previo
 
 public sealed class LyricAnimation
 {
-    private static readonly TimeSpan RollDuration = TimeSpan.FromMilliseconds(560);
+    private static readonly TimeSpan RollDuration = TimeSpan.FromMilliseconds(320);
     private LyricDocument? document;
     private int currentIndex = -1;
     private int previousIndex = -1;
     private TimeSpan lastPosition;
     private TimeSpan rollStart;
+    private TimeSpan rollDuration;
 
     public LyricFrame Update(LyricDocument? next, TimeSpan position, TimeSpan now, string? message,
         bool reduceMotion = false)
     {
         int index = next?.FindLine(position) ?? -1;
         bool reset = !ReferenceEquals(document, next) || (position - lastPosition).Duration() > TimeSpan.FromSeconds(1.2);
-        if (reset || reduceMotion)
+        if (reset || reduceMotion || next is null)
         {
             previousIndex = -1;
         }
@@ -54,6 +55,13 @@ public sealed class LyricAnimation
         {
             previousIndex = currentIndex >= 0 && index == currentIndex + 1 ? currentIndex : -1;
             rollStart = now;
+            rollDuration = RollDuration;
+            if (index + 1 < next.Lines.Count)
+            {
+                var untilNextLine = next.Lines[index + 1].Start - position;
+                if (untilNextLine < rollDuration)
+                    rollDuration = untilNextLine;
+            }
         }
 
         document = next;
@@ -63,8 +71,10 @@ public sealed class LyricAnimation
         if (next is null || index < 0 || string.IsNullOrWhiteSpace(next.Lines[index].Text))
             return new(null, null, 1, message);
 
-        float progress = previousIndex < 0 ? 1 : Math.Clamp((float)((now - rollStart) / RollDuration), 0, 1);
-        var previous = progress < 1 ? Sweep(next, previousIndex, position) : null;
+        float progress = previousIndex < 0 ? 1 : Math.Clamp((float)((now - rollStart) / rollDuration), 0, 1);
+        if (progress >= 1)
+            previousIndex = -1;
+        var previous = previousIndex >= 0 ? Sweep(next, previousIndex, position) : null;
         return new(Sweep(next, index, position), previous, progress, null);
     }
 

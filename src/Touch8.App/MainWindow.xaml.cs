@@ -18,6 +18,7 @@ namespace Touch8.App;
 
 public sealed partial class MainWindow : Window
 {
+    private static readonly TimeSpan FrameInterval = TimeSpan.FromSeconds(1d / 60);
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly BarRenderer renderer = new();
     private readonly VolumeGesture volumeGesture = new();
@@ -56,15 +57,22 @@ public sealed partial class MainWindow : Window
             (connected, text) => queue.TryEnqueue(() => UpdateHardwareStatus(TouchStatus, "T1 触摸", connected, text)),
             touch => queue.TryEnqueue(() => HandleHardwareTouch(touch)));
         timer = DispatcherQueue.CreateTimer();
-        timer.Interval = TimeSpan.FromMilliseconds(33);
-        timer.Tick += (_, _) => Tick();
+        timer.Interval = FrameInterval;
+        timer.Tick += (_, _) => RenderFrame();
         timer.Start();
         Closed += OnClosed;
         _ = lyrics.PollAsync();
-        Tick();
+        RenderFrame();
     }
 
     private bool Editing => EditMode.IsChecked == true;
+
+    private void RenderFrame()
+    {
+        Tick();
+        if (lastFrame is { } frame)
+            touchBar.Show(frame);
+    }
 
     private void Tick()
     {
@@ -90,7 +98,6 @@ public sealed partial class MainWindow : Window
 
             lastFrame = frame;
             PreviewCanvas.Invalidate();
-            touchBar.Show(frame);
         }
 
         string volumeText = volumeAvailable

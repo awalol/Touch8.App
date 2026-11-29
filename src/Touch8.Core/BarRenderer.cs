@@ -199,12 +199,14 @@ public sealed class BarRenderer : IDisposable
             return;
         }
 
-        float transition = 1 - MathF.Pow(1 - frame.Transition, 3);
+        float progress = frame.Transition;
+        float transition = progress * progress * (3 - 2 * progress);
         const float travel = 20;
         if (frame.Previous is { } previous)
             DrawSweep(canvas, bounds, previous, bounds.MidY - transition * travel, 1 - transition);
 
-        DrawSweep(canvas, bounds, current, bounds.MidY + (1 - transition) * travel, transition);
+        if (transition > 0)
+            DrawSweep(canvas, bounds, current, bounds.MidY + (1 - transition) * travel, transition);
     }
 
     private void DrawSweep(SKCanvas canvas, SKRect bounds, LyricSweep sweep, float centerY, float opacity)
