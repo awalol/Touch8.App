@@ -150,7 +150,7 @@ public sealed partial class MainWindow : Window
         var scaleY = PreviewStage.ActualHeight / BarGeometry.Height;
         foreach (var (slot, button) in targets)
         {
-            var bounds = BarGeometry.Bounds(layout, slot);
+            var bounds = BarGeometry.Bounds(layout, slot, editing: true);
             PositionTarget(button, bounds, scaleX, scaleY);
         }
     }

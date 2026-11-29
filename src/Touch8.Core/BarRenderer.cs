@@ -38,7 +38,7 @@ public sealed class BarRenderer : IDisposable
 
         foreach (var slot in BarLayout.Slots)
         {
-            var bounds = BarGeometry.Bounds(frame.Layout, slot);
+            var bounds = BarGeometry.Bounds(frame.Layout, slot, frame.Editing);
             switch (frame.Layout[slot])
             {
                 case BarComponent.Volume:
