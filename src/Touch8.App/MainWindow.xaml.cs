@@ -1,0 +1,387 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using SkiaSharp;
+using SkiaSharp.Views.Windows;
+using Touch8.Core;
+using Touch8.Windows;
+using Windows.UI.ViewManagement;
+
+namespace Touch8.App;
+
+public sealed partial class MainWindow : Window
+{
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+    private readonly BarRenderer renderer = new();
+    private readonly VolumeGesture volumeGesture = new();
+    private readonly UISettings uiSettings = new();
+    private readonly Dictionary<BarSlot, Button> targets = [];
+    private readonly Dictionary<MediaCommand, Button> mediaTargets = [];
+    private readonly LyricPlayback lyrics = new();
+    private readonly DispatcherQueueTimer timer;
+    private BarLayout layout = LayoutSettings.Load();
+    private SystemVolume? audio;
+    private VolumeState volume;
+    private bool volumeAvailable;
+    private bool closed;
+    private TimeSpan nextVolumePoll;
+    private BarFrame? lastFrame;
+    private Pointer? activePointer;
+    private float pointerX;
+    private float pointerY;
+    private float? pointerPressure;
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        if (AppWindowTitleBar.IsCustomizationSupported())
+            AppWindow.TitleBar.PreferredTheme = TitleBarTheme.Dark;
+        AppWindow.Resize(new(1040, 565));
+        CreateSlotTargets();
+        CreateMediaTargets();
+        timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(33);
+        timer.Tick += (_, _) => Tick();
+        timer.Start();
+        Closed += OnClosed;
+        _ = lyrics.PollAsync();
+        Tick();
+    }
+
+    private bool Editing => EditMode.IsChecked == true;
+
+    private void Tick()
+    {
+        var elapsed = clock.Elapsed;
+        if (activePointer is not null)
+            ApplyVolume(volumeGesture.Move(pointerX, pointerY, pointerPressure, elapsed));
+        else if (elapsed >= nextVolumePoll)
+        {
+            ReadVolume();
+            nextVolumePoll = elapsed + TimeSpan.FromMilliseconds(400);
+        }
+
+        var time = DateTimeOffset.Now;
+        var minute = time.AddTicks(-(time.Ticks % TimeSpan.TicksPerMinute));
+        var frame = new BarFrame(layout, minute, volume.Level, volume.Muted, volumeGesture.Panel,
+            lyrics.Frame(time, elapsed, !uiSettings.AnimationsEnabled), Editing, lyrics.NowPlaying, lyrics.MediaControls);
+        if (lastFrame != frame)
+        {
+            if (lastFrame is not { } previous || previous.Layout != frame.Layout ||
+                previous.MediaControls != frame.MediaControls || previous.Editing != frame.Editing ||
+                previous.VolumePanel?.Slot != frame.VolumePanel?.Slot)
+                UpdateMediaTargets(frame.MediaControls, frame.VolumePanel);
+
+            lastFrame = frame;
+            PreviewCanvas.Invalidate();
+        }
+
+        string volumeText = volumeAvailable
+            ? $"系统音量 {MathF.Round(volume.Level * 100):0}%{(volume.Muted ? " · 已静音" : string.Empty)}"
+            : "未找到默认音频输出";
+        if (VolumeStatus.Text != volumeText)
+            VolumeStatus.Text = volumeText;
+        if (LyricsStatus.Text != lyrics.Status)
+            LyricsStatus.Text = lyrics.Status;
+    }
+
+    private void CreateMediaTargets()
+    {
+        foreach (var command in Enum.GetValues<MediaCommand>())
+        {
+            var button = new Button { Style = (Style)Application.Current.Resources["HitTargetStyle"] };
+            button.Click += async (_, _) => await lyrics.SendMediaCommandAsync(command);
+            MediaTargets.Children.Add(button);
+            mediaTargets.Add(command, button);
+        }
+    }
+
+    private void PaintPreview(object? sender, SKPaintSurfaceEventArgs args)
+    {
+        if (!closed && lastFrame is { } frame)
+            renderer.Draw(args.Surface.Canvas, args.Info.Size, frame);
+    }
+
+    private void CreateSlotTargets()
+    {
+        foreach (var slot in BarLayout.Slots)
+        {
+            var button = new Button { Style = (Style)Application.Current.Resources["HitTargetStyle"] };
+            button.Click += (_, _) => ShowSlotMenu(slot, button);
+            SlotTargets.Children.Add(button);
+            targets.Add(slot, button);
+        }
+
+        UpdateSlotLabels();
+        ArrangeSlotTargets();
+        UpdateMediaTargets(lyrics.MediaControls, volumeGesture.Panel);
+    }
+
+    private void PreviewSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        var height = Math.Clamp(args.NewSize.Width * BarGeometry.Height / BarGeometry.Width, 24, 30);
+        if (Math.Abs(PreviewStage.Height - height) > 0.25)
+            PreviewStage.Height = height;
+
+        ArrangeSlotTargets();
+    }
+
+    private void ArrangeSlotTargets()
+    {
+        var scaleX = PreviewStage.ActualWidth / BarGeometry.Width;
+        var scaleY = PreviewStage.ActualHeight / BarGeometry.Height;
+        foreach (var (slot, button) in targets)
+        {
+            var bounds = BarGeometry.Bounds(layout, slot);
+            PositionTarget(button, bounds, scaleX, scaleY);
+        }
+    }
+
+    private void UpdateMediaTargets(MediaControlsState controls, VolumePanel? volumePanel)
+    {
+        var slot = BarLayout.Slots.FirstOrDefault(slot => layout[slot] == BarComponent.MediaControls);
+        if (Editing || layout[slot] != BarComponent.MediaControls)
+        {
+            MediaTargets.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        MediaTargets.Visibility = Visibility.Visible;
+        var group = BarGeometry.Bounds(layout, slot);
+        SKRect? slider = volumePanel is { } panel ? BarGeometry.SliderBounds(layout, panel.Slot) : null;
+        var scaleX = PreviewStage.ActualWidth / BarGeometry.Width;
+        var scaleY = PreviewStage.ActualHeight / BarGeometry.Height;
+        foreach (var (command, button) in mediaTargets)
+        {
+            var key = BarGeometry.MediaKeyBounds(group, command);
+            PositionTarget(button, key, scaleX, scaleY);
+            bool covered = slider is { } bounds && key.Left < bounds.Right && key.Right > bounds.Left;
+            button.Visibility = covered ? Visibility.Collapsed : Visibility.Visible;
+            button.IsEnabled = controls.IsEnabled(command);
+            string label = command switch
+            {
+                MediaCommand.Previous => "上一首",
+                MediaCommand.PlayPause => controls.Playing ? "暂停" : "播放",
+                MediaCommand.Next => "下一首",
+                _ => throw new ArgumentOutOfRangeException(nameof(command))
+            };
+            AutomationProperties.SetName(button, label);
+            ToolTipService.SetToolTip(button, label);
+        }
+    }
+
+    private static void PositionTarget(Button button, SKRect bounds, double scaleX, double scaleY)
+    {
+        Canvas.SetLeft(button, bounds.Left * scaleX);
+        Canvas.SetTop(button, bounds.Top * scaleY);
+        button.Width = bounds.Width * scaleX;
+        button.Height = bounds.Height * scaleY;
+    }
+
+    private void UpdateSlotLabels()
+    {
+        foreach (var (slot, button) in targets)
+        {
+            string label = $"{SlotName(slot)} · {ComponentName(layout[slot])}";
+            AutomationProperties.SetName(button, label);
+            ToolTipService.SetToolTip(button, label);
+        }
+    }
+
+    private void ShowSlotMenu(BarSlot slot, Button target)
+    {
+        var menu = new MenuFlyout { Placement = FlyoutPlacementMode.Bottom };
+        foreach (var component in Enum.GetValues<BarComponent>())
+        {
+            var item = new MenuFlyoutItem { Text = ComponentName(component), IsEnabled = layout[slot] != component };
+            if (component != BarComponent.Empty)
+            {
+                var existingSlot = BarLayout.Slots.FirstOrDefault(candidate => layout[candidate] == component, slot);
+                if (existingSlot != slot)
+                    item.Text += $" · 从{SlotName(existingSlot)}移到这里";
+            }
+
+            item.Click += (_, _) => ReplaceSlot(slot, component);
+            menu.Items.Add(item);
+        }
+
+        menu.ShowAt(target);
+    }
+
+    private void ReplaceSlot(BarSlot slot, BarComponent component)
+    {
+        var next = layout.With(slot, component);
+        if (component != BarComponent.Empty)
+        {
+            var existingSlot = BarLayout.Slots.FirstOrDefault(candidate => layout[candidate] == component, slot);
+            if (existingSlot != slot)
+                next = next.With(existingSlot, layout[slot]);
+        }
+
+        ApplyLayout(next);
+    }
+
+    private void ApplyLayout(BarLayout next)
+    {
+        layout = next;
+        volumeGesture.Cancel();
+        UpdateSlotLabels();
+        ArrangeSlotTargets();
+        try
+        {
+            LayoutSettings.Save(layout);
+            LayoutNotice.IsOpen = false;
+            LayoutNotice.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            LayoutNotice.Message = "无法保存布局。";
+            LayoutNotice.Visibility = Visibility.Visible;
+            LayoutNotice.IsOpen = true;
+        }
+
+        Tick();
+    }
+
+    private void ResetLayoutClicked(object sender, RoutedEventArgs args) => ApplyLayout(BarLayout.Default);
+
+    private void EditModeClicked(object sender, RoutedEventArgs args)
+    {
+        volumeGesture.Cancel();
+        SlotTargets.Visibility = Editing ? Visibility.Visible : Visibility.Collapsed;
+        PlaySurface.Visibility = Editing ? Visibility.Collapsed : Visibility.Visible;
+        ModeHelp.Text = Editing
+            ? "点击预览中的位置，添加、移动或移除组件。"
+            : "点按媒体键控制播放，按住音量键再左右拖动。";
+        Tick();
+    }
+
+    private void PreviewPointerPressed(object sender, PointerRoutedEventArgs args)
+    {
+        var point = args.GetCurrentPoint(PlaySurface);
+        if (activePointer is not null || !point.IsInContact ||
+            (point.PointerDeviceType == PointerDeviceType.Mouse && !point.Properties.IsLeftButtonPressed))
+            return;
+
+        UpdatePointer(point);
+        if (PlaySurface.CapturePointer(args.Pointer))
+        {
+            activePointer = args.Pointer;
+            var slot = BarGeometry.HitTest(layout, pointerX, pointerY);
+            BarSlot? volumeSlot = slot.HasValue && layout[slot.Value] == BarComponent.Volume ? slot : null;
+            ApplyVolume(volumeGesture.Press(layout, volumeSlot, pointerX, pointerY, pointerPressure, volume.Level,
+                clock.Elapsed));
+            Tick();
+            args.Handled = true;
+        }
+    }
+
+    private void PreviewPointerMoved(object sender, PointerRoutedEventArgs args)
+    {
+        if (activePointer?.PointerId != args.Pointer.PointerId)
+            return;
+
+        UpdatePointer(args.GetCurrentPoint(PlaySurface));
+        Tick();
+        args.Handled = true;
+    }
+
+    private void PreviewPointerReleased(object sender, PointerRoutedEventArgs args)
+    {
+        if (activePointer?.PointerId != args.Pointer.PointerId)
+            return;
+
+        UpdatePointer(args.GetCurrentPoint(PlaySurface));
+        ApplyVolume(volumeGesture.Move(pointerX, pointerY, pointerPressure, clock.Elapsed));
+        volumeGesture.Release(pointerX, pointerY);
+        activePointer = null;
+        PlaySurface.ReleasePointerCapture(args.Pointer);
+        Tick();
+        args.Handled = true;
+    }
+
+    private void PreviewPointerCanceled(object sender, PointerRoutedEventArgs args)
+    {
+        if (activePointer?.PointerId != args.Pointer.PointerId)
+            return;
+
+        activePointer = null;
+        volumeGesture.Cancel();
+        Tick();
+    }
+
+    private void UpdatePointer(PointerPoint point)
+    {
+        pointerX = (float)(point.Position.X * BarGeometry.Width / Math.Max(1, PlaySurface.ActualWidth));
+        pointerY = (float)(point.Position.Y * BarGeometry.Height / Math.Max(1, PlaySurface.ActualHeight));
+        pointerPressure = point.IsInContact && point.PointerDeviceType != PointerDeviceType.Mouse
+            ? point.Properties.Pressure : null;
+    }
+
+    private void ReadVolume()
+    {
+        try
+        {
+            audio ??= new SystemVolume();
+            volume = audio.Read();
+            volumeAvailable = true;
+        }
+        catch (COMException)
+        {
+            volumeAvailable = false;
+        }
+    }
+
+    private void ApplyVolume(float? level)
+    {
+        if (!volumeAvailable || level is null || Math.Abs(level.Value - volume.Level) < 0.001f)
+            return;
+
+        try
+        {
+            audio!.Set(level.Value);
+            volume = new(level.Value, level.Value == 0 && volume.Muted);
+        }
+        catch (COMException)
+        {
+            volumeAvailable = false;
+        }
+    }
+
+    private void OnClosed(object sender, WindowEventArgs args)
+    {
+        closed = true;
+        timer.Stop();
+        lyrics.Dispose();
+        audio?.Dispose();
+        renderer.Dispose();
+    }
+
+    private static string SlotName(BarSlot slot) => slot switch
+    {
+        BarSlot.Left => "左侧",
+        BarSlot.Center => "中央",
+        BarSlot.Media => "右侧媒体区",
+        BarSlot.Controls => "右侧控制区",
+        BarSlot.Right => "最右侧",
+        _ => throw new ArgumentOutOfRangeException(nameof(slot))
+    };
+
+    private static string ComponentName(BarComponent component) => component switch
+    {
+        BarComponent.Empty => "留空",
+        BarComponent.Lyrics => "歌词",
+        BarComponent.Volume => "音量",
+        BarComponent.Clock => "时钟",
+        BarComponent.NowPlaying => "正在播放",
+        BarComponent.MediaControls => "媒体控制",
+        _ => throw new ArgumentOutOfRangeException(nameof(component))
+    };
+}

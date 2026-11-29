@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="src/Touch8.App/Touch8.App.csproj" />
+  <Project Path="src/Touch8.Core/Touch8.Core.csproj" />
+  <Project Path="src/Touch8.Windows/Touch8.Windows.csproj" />
+</Solution>

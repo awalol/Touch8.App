@@ -1,0 +1,335 @@
+using System.Globalization;
+using SkiaSharp;
+
+namespace Touch8.Core;
+
+public readonly record struct NowPlayingFrame(string Title, string Artist, ReadOnlyMemory<byte> Artwork);
+
+public readonly record struct BarFrame(BarLayout Layout, DateTimeOffset Clock, float Volume, bool Muted,
+    VolumePanel? VolumePanel, LyricFrame Lyrics, bool Editing = false, NowPlayingFrame? NowPlaying = null,
+    MediaControlsState MediaControls = default);
+
+public sealed class BarRenderer : IDisposable
+{
+    private static readonly SKColor Background = new(0xff07080a);
+    private static readonly SKColor Button = new(0xff24262b);
+    private static readonly SKColor White = new(0xfff2f3f7);
+    private static readonly SKColor Secondary = new(0xff818894);
+    private static readonly SKColor Accent = new(0xffb6edff);
+    private static readonly MediaCommand[] MediaKeys = Enum.GetValues<MediaCommand>();
+
+    private readonly SKPaint paint = new() { IsAntialias = true };
+    private readonly SKTypeface uiTypeface = SKTypeface.FromFamilyName("Segoe UI",
+        SKFontStyleWeight.Medium, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
+    private readonly Dictionary<int, SKTypeface> fallbackFonts = [];
+    private readonly SKFont textFont = new() { Edging = SKFontEdging.Antialias, Subpixel = true };
+    private ReadOnlyMemory<byte> artworkBytes;
+    private SKImage? artwork;
+
+    public void Draw(SKCanvas canvas, SKSizeI target, BarFrame frame)
+    {
+        if (target.Width <= 0 || target.Height <= 0)
+            return;
+
+        canvas.Clear(Background);
+        using var restore = new SKAutoCanvasRestore(canvas);
+        canvas.Scale(target.Width / BarGeometry.Width, target.Height / BarGeometry.Height);
+        UpdateArtwork(frame.NowPlaying?.Artwork ?? default);
+
+        foreach (var slot in BarLayout.Slots)
+        {
+            var bounds = BarGeometry.Bounds(frame.Layout, slot);
+            switch (frame.Layout[slot])
+            {
+                case BarComponent.Volume:
+                    Rounded(canvas, bounds, 6, Button);
+                    Speaker(canvas, bounds.MidX, bounds.MidY, frame.Muted || frame.Volume == 0);
+                    break;
+                case BarComponent.Clock:
+                    Rounded(canvas, bounds, 6, Button);
+                    Text(canvas, frame.Clock.ToString("HH:mm", CultureInfo.InvariantCulture),
+                        bounds.MidX, bounds.MidY, 13, White);
+                    break;
+                case BarComponent.NowPlaying:
+                    DrawNowPlaying(canvas, bounds, frame.NowPlaying);
+                    break;
+                case BarComponent.MediaControls:
+                    DrawMediaControls(canvas, bounds, frame.MediaControls);
+                    break;
+                case BarComponent.Lyrics:
+                    DrawLyrics(canvas, bounds, frame.Lyrics);
+                    break;
+                case BarComponent.Empty when frame.Editing:
+                    Text(canvas, "+", bounds.MidX, bounds.MidY, 14, Secondary);
+                    break;
+            }
+
+            if (frame.Editing)
+                Rounded(canvas, bounds, 5, new SKColor(0xff59616f), outline: true);
+        }
+
+        if (!frame.Editing && frame.VolumePanel is { } panel)
+            DrawSlider(canvas, BarGeometry.SliderBounds(frame.Layout, panel.Slot), frame.Volume, frame.Muted);
+    }
+
+    private void DrawMediaControls(SKCanvas canvas, SKRect bounds, MediaControlsState controls)
+    {
+        foreach (var command in MediaKeys)
+        {
+            var key = BarGeometry.MediaKeyBounds(bounds, command);
+            Rounded(canvas, key, 6, Button);
+            using var restore = new SKAutoCanvasRestore(canvas);
+            canvas.Translate(key.MidX, key.MidY);
+            var color = controls.IsEnabled(command) ? White : Secondary;
+
+            if (command == MediaCommand.PlayPause && controls.Playing)
+            {
+                Rounded(canvas, new(-4.5f, -5.5f, -1, 5.5f), 1, color);
+                Rounded(canvas, new(1, -5.5f, 4.5f, 5.5f), 1, color);
+                continue;
+            }
+
+            if (command == MediaCommand.Previous)
+                canvas.Scale(-1, 1);
+
+            bool skip = command != MediaCommand.PlayPause;
+            float start = skip ? -5 : -4;
+            using var triangle = new SKPath();
+            triangle.MoveTo(start, -5.5f);
+            triangle.LineTo(start + 9, 0);
+            triangle.LineTo(start, 5.5f);
+            triangle.Close();
+            canvas.DrawPath(triangle, Color(color));
+
+            if (skip)
+                Rounded(canvas, new(4.5f, -5.5f, 6.5f, 5.5f), 0.7f, color);
+        }
+    }
+
+    private void UpdateArtwork(ReadOnlyMemory<byte> bytes)
+    {
+        if (artworkBytes.Equals(bytes))
+            return;
+
+        artworkBytes = bytes;
+        artwork?.Dispose();
+        artwork = null;
+        if (bytes.IsEmpty)
+            return;
+
+        using var data = SKData.CreateCopy(bytes.Span);
+        using var codec = SKCodec.Create(data);
+        if (codec is null || codec.Info.Width is <= 0 or > 4096 || codec.Info.Height is <= 0 or > 4096)
+            return;
+
+        using var bitmap = SKBitmap.Decode(codec);
+        if (bitmap is not null)
+        {
+            bitmap.SetImmutable();
+            artwork = SKImage.FromBitmap(bitmap);
+        }
+    }
+
+    private void DrawNowPlaying(SKCanvas canvas, SKRect bounds, NowPlayingFrame? frame)
+    {
+        var cover = new SKRect(bounds.Left + 2, bounds.Top + 1, bounds.Left + 26, bounds.Bottom - 1);
+        if (artwork is { } image)
+        {
+            using var restore = new SKAutoCanvasRestore(canvas);
+            using var rounded = new SKRoundRect(cover, 4, 4);
+            canvas.ClipRoundRect(rounded, antialias: true);
+            float crop = Math.Min(image.Width, image.Height) / 2f;
+            var source = new SKRect(image.Width / 2f - crop, image.Height / 2f - crop,
+                image.Width / 2f + crop, image.Height / 2f + crop);
+            canvas.DrawImage(image, source, cover, new SKSamplingOptions(SKFilterMode.Linear));
+        }
+        else
+        {
+            Rounded(canvas, cover, 4, Button);
+            Text(canvas, "♪", cover.MidX, cover.MidY, 13, Secondary);
+        }
+
+        float left = cover.Right + 7;
+        float width = bounds.Right - left - 4;
+        if (frame is not { } track)
+        {
+            DrawMetadataLine(canvas, "等待播放", left, bounds.MidY, width, 12, Secondary);
+            return;
+        }
+
+        bool hasArtist = !string.IsNullOrWhiteSpace(track.Artist);
+        DrawMetadataLine(canvas, track.Title, left, bounds.MidY - (hasArtist ? 6.5f : 0), width, 12.5f, White);
+        if (hasArtist)
+            DrawMetadataLine(canvas, track.Artist, left, bounds.MidY + 7.5f, width, 9.5f, Secondary);
+    }
+
+    private void DrawMetadataLine(SKCanvas canvas, string text, float x, float centerY, float width, float size,
+        SKColor color)
+    {
+        SelectFont(text, size);
+        if (textFont.MeasureText(text) > width)
+        {
+            var letters = StringInfo.ParseCombiningCharacters(text);
+            int low = 0;
+            int high = letters.Length - 1;
+            float budget = width - textFont.MeasureText("…");
+            while (low < high)
+            {
+                int middle = (low + high + 1) / 2;
+                if (textFont.MeasureText(text[..letters[middle]]) <= budget)
+                    low = middle;
+                else
+                    high = middle - 1;
+            }
+
+            text = text[..letters[low]] + "…";
+        }
+
+        canvas.DrawText(text, x, Baseline(centerY), SKTextAlign.Left, textFont, Color(color));
+    }
+
+    private void DrawLyrics(SKCanvas canvas, SKRect bounds, LyricFrame frame)
+    {
+        using var restore = new SKAutoCanvasRestore(canvas);
+        canvas.ClipRect(new(bounds.Left + 6, bounds.Top, bounds.Right - 6, bounds.Bottom));
+
+        if (frame.Current is not { } current)
+        {
+            Text(canvas, frame.Message ?? "♪", bounds.MidX, bounds.MidY, 12, Secondary);
+            return;
+        }
+
+        float transition = 1 - MathF.Pow(1 - frame.Transition, 3);
+        const float travel = 20;
+        if (frame.Previous is { } previous)
+            DrawSweep(canvas, bounds, previous, bounds.MidY - transition * travel, 1 - transition);
+
+        DrawSweep(canvas, bounds, current, bounds.MidY + (1 - transition) * travel, transition);
+    }
+
+    private void DrawSweep(SKCanvas canvas, SKRect bounds, LyricSweep sweep, float centerY, float opacity)
+    {
+        var lyric = sweep.Line.Text;
+        SelectFont(lyric, 15);
+        float width = textFont.MeasureText(lyric);
+        float highlighted = width * sweep.Progress;
+        if (sweep.Line.Words.Count > 0)
+        {
+            string completed = string.Concat(sweep.Line.Words.Take(sweep.CompletedWords).Select(word => word.Text));
+            string active = completed + sweep.Line.Words[sweep.CompletedWords].Text;
+            float start = textFont.MeasureText(completed);
+            highlighted = start + (textFont.MeasureText(active) - start) * sweep.Progress;
+        }
+
+        float available = bounds.Width - 16;
+        float overflow = Math.Max(0, width - available);
+        float left = overflow == 0
+            ? bounds.MidX - width / 2
+            : bounds.Left + 8 - Math.Clamp(highlighted - available / 2, 0, overflow);
+        float baseline = Baseline(centerY);
+        canvas.DrawText(lyric, left, baseline, SKTextAlign.Left, textFont, Color(Fade(Secondary, opacity)));
+        using var restore = new SKAutoCanvasRestore(canvas);
+        canvas.ClipRect(new SKRect(left - 2, bounds.Top, left + highlighted, bounds.Bottom), antialias: true);
+        canvas.DrawText(lyric, left, baseline, SKTextAlign.Left, textFont, Color(Fade(Accent, opacity)));
+    }
+
+    private void DrawSlider(SKCanvas canvas, SKRect panel, float volume, bool muted)
+    {
+        var track = BarGeometry.SliderTrack(panel);
+        var level = Math.Clamp(volume, 0, 1);
+        var thumb = track.Left + track.Width * level;
+        Rounded(canvas, panel, 6, new SKColor(0xff30333a));
+        Speaker(canvas, panel.Left + 16, panel.MidY, muted || level == 0);
+        Rounded(canvas, track, 2, new SKColor(0xff666c77));
+        if (level > 0)
+            Rounded(canvas, new(track.Left, track.Top, thumb, track.Bottom), 2, muted ? Secondary : Accent);
+        canvas.DrawCircle(thumb, track.MidY, 4, Color(White));
+        Text(canvas, $"{MathF.Round(level * 100):0}%", panel.Right - 19, panel.MidY, 10, White);
+    }
+
+    private void Speaker(SKCanvas canvas, float centerX, float centerY, bool muted)
+    {
+        using var restore = new SKAutoCanvasRestore(canvas);
+        canvas.Translate(centerX - 1, centerY);
+        using var cone = new SKPath();
+        cone.MoveTo(-7, -2.5f);
+        cone.LineTo(-4, -2.5f);
+        cone.LineTo(0, -6);
+        cone.LineTo(0, 6);
+        cone.LineTo(-4, 2.5f);
+        cone.LineTo(-7, 2.5f);
+        cone.Close();
+        canvas.DrawPath(cone, Color(White));
+        Color(White, true);
+        paint.StrokeCap = SKStrokeCap.Round;
+        paint.StrokeWidth = 1.15f;
+        if (muted)
+        {
+            canvas.DrawLine(3, -2, 7, 2, paint);
+            canvas.DrawLine(3, 2, 7, -2, paint);
+        }
+        else
+        {
+            canvas.DrawArc(new(-3, -4, 6, 4), -49, 98, false, paint);
+            canvas.DrawArc(new(-5, -7, 10, 7), -46, 92, false, paint);
+        }
+    }
+
+    private void Text(SKCanvas canvas, string text, float x, float centerY, float size, SKColor color)
+    {
+        SelectFont(text, size);
+        canvas.DrawText(text, x, Baseline(centerY), SKTextAlign.Center, textFont, Color(color));
+    }
+
+    private void SelectFont(string text, float size)
+    {
+        textFont.Size = size;
+        textFont.Typeface = uiTypeface;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (rune.Value < 128 || uiTypeface.ContainsGlyph(rune.Value))
+                continue;
+
+            if (!fallbackFonts.TryGetValue(rune.Value, out var font))
+            {
+                font = SKFontManager.Default.MatchCharacter(rune.Value) ?? uiTypeface;
+                fallbackFonts.Add(rune.Value, font);
+            }
+
+            textFont.Typeface = font;
+            break;
+        }
+    }
+
+    private float Baseline(float centerY) => centerY - (textFont.Metrics.Ascent + textFont.Metrics.Descent) / 2;
+
+    private void Rounded(SKCanvas canvas, SKRect rect, float radius, SKColor color, bool outline = false)
+    {
+        Color(color, outline);
+        paint.StrokeWidth = 0.75f;
+        canvas.DrawRoundRect(rect, radius, radius, paint);
+    }
+
+    private SKPaint Color(SKColor color, bool outline = false)
+    {
+        paint.Color = color;
+        paint.Style = outline ? SKPaintStyle.Stroke : SKPaintStyle.Fill;
+        return paint;
+    }
+
+    private static SKColor Fade(SKColor color, float opacity) => color.WithAlpha((byte)(opacity * color.Alpha));
+
+    public void Dispose()
+    {
+        artwork?.Dispose();
+        textFont.Dispose();
+        foreach (var font in fallbackFonts.Values.Distinct())
+        {
+            if (!ReferenceEquals(font, uiTypeface))
+                font.Dispose();
+        }
+
+        uiTypeface.Dispose();
+        paint.Dispose();
+    }
+}

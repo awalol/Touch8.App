@@ -1,0 +1,25 @@
+<Application
+    x:Class="Touch8.App.App"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    RequestedTheme="Dark">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
+            </ResourceDictionary.MergedDictionaries>
+            <SolidColorBrush x:Key="PanelBrush" Color="#151820" />
+            <SolidColorBrush x:Key="PanelBorderBrush" Color="#292E39" />
+            <SolidColorBrush x:Key="SecondaryBrush" Color="#AEB7C7" />
+            <SolidColorBrush x:Key="HighlightBrush" Color="#B6EDFF" />
+            <Style x:Key="HitTargetStyle" TargetType="Button">
+                <Setter Property="MinWidth" Value="0" />
+                <Setter Property="MinHeight" Value="0" />
+                <Setter Property="Padding" Value="0" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="BorderBrush" Value="Transparent" />
+                <Setter Property="CornerRadius" Value="5" />
+            </Style>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>
