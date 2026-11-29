@@ -141,6 +141,7 @@ public sealed partial class MainWindow : Window
             PreviewStage.Height = height;
 
         ArrangeSlotTargets();
+        UpdateMediaTargets(lyrics.MediaControls, volumeGesture.Panel);
     }
 
     private void ArrangeSlotTargets()
@@ -471,6 +472,7 @@ public sealed partial class MainWindow : Window
     private static string SlotName(BarSlot slot) => slot switch
     {
         BarSlot.Left => "左侧",
+        BarSlot.LeftSecondary => "左侧第二格",
         BarSlot.Center => "中央",
         BarSlot.Media => "右侧媒体区",
         BarSlot.Controls => "右侧控制区",

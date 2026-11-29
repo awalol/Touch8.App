@@ -20,9 +20,13 @@ internal static class LayoutSettings
             var older = JsonSerializer.Deserialize<BarLayout>(json);
             if (older is not null && BarLayout.Slots.All(slot => Enum.IsDefined(older[slot])))
             {
+                if (older == new BarLayout(BarComponent.Empty, BarComponent.Lyrics, BarComponent.Volume,
+                    BarComponent.Clock))
+                    return BarLayout.Default;
+
                 foreach (var slot in BarLayout.Slots)
                 {
-                    if (older[slot] == BarComponent.Empty)
+                    if (slot != BarSlot.LeftSecondary && older[slot] == BarComponent.Empty)
                         return older.With(slot, BarComponent.NowPlaying);
                 }
 

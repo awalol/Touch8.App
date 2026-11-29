@@ -18,21 +18,24 @@ public enum BarSlot
     Center,
     Controls,
     Right,
-    Media
+    Media,
+    LeftSecondary
 }
 
 public sealed record BarLayout(BarComponent Left, BarComponent Center, BarComponent Controls, BarComponent Right,
-    BarComponent Media = BarComponent.MediaControls)
+    BarComponent Media = BarComponent.MediaControls, BarComponent LeftSecondary = BarComponent.Empty)
 {
     public static BarLayout Default { get; } = new(BarComponent.NowPlaying, BarComponent.Lyrics,
-        BarComponent.Volume, BarComponent.Clock);
+        BarComponent.Volume, BarComponent.Clock, Media: BarComponent.Empty, LeftSecondary: BarComponent.MediaControls);
 
     public static IReadOnlyList<BarSlot> Slots { get; } =
-        Array.AsReadOnly(new[] { BarSlot.Left, BarSlot.Center, BarSlot.Media, BarSlot.Controls, BarSlot.Right });
+        Array.AsReadOnly(new[] { BarSlot.Left, BarSlot.LeftSecondary, BarSlot.Center, BarSlot.Media, BarSlot.Controls,
+            BarSlot.Right });
 
     public BarComponent this[BarSlot slot] => slot switch
     {
         BarSlot.Left => Left,
+        BarSlot.LeftSecondary => LeftSecondary,
         BarSlot.Center => Center,
         BarSlot.Media => Media,
         BarSlot.Controls => Controls,
@@ -43,6 +46,7 @@ public sealed record BarLayout(BarComponent Left, BarComponent Center, BarCompon
     public BarLayout With(BarSlot slot, BarComponent component) => slot switch
     {
         BarSlot.Left => this with { Left = component },
+        BarSlot.LeftSecondary => this with { LeftSecondary = component },
         BarSlot.Center => this with { Center = component },
         BarSlot.Media => this with { Media = component },
         BarSlot.Controls => this with { Controls = component },
@@ -63,13 +67,16 @@ public static class BarGeometry
     public static SKRect Bounds(BarLayout layout, BarSlot slot)
     {
         float leftEnd = Edge + PreferredWidth(layout.Left, BarSlot.Left);
+        float leftSecondaryStart = leftEnd + Gap;
+        float leftSecondaryEnd = leftSecondaryStart + PreferredWidth(layout.LeftSecondary, BarSlot.LeftSecondary);
         float rightStart = Width - Edge - PreferredWidth(layout.Right, BarSlot.Right);
         float controlsStart = rightStart - Gap - PreferredWidth(layout.Controls, BarSlot.Controls);
         float mediaStart = controlsStart - Gap - PreferredWidth(layout.Media, BarSlot.Media);
         return slot switch
         {
             BarSlot.Left => new(Edge, 2, leftEnd, 28),
-            BarSlot.Center => CenterBounds(leftEnd + Gap, mediaStart - Gap, layout.Center),
+            BarSlot.LeftSecondary => new(leftSecondaryStart, 2, leftSecondaryEnd, 28),
+            BarSlot.Center => CenterBounds(leftSecondaryEnd + Gap, mediaStart - Gap, layout.Center),
             BarSlot.Media => new(mediaStart, 2, controlsStart - Gap, 28),
             BarSlot.Controls => new(controlsStart, 2, rightStart - Gap, 28),
             BarSlot.Right => new(rightStart, 2, Width - Edge, 28),
