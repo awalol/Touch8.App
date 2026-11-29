@@ -5,7 +5,10 @@ using Windows.Storage.Streams;
 
 namespace Touch8.Windows;
 
-public sealed record Track(string Player, string Title, string Artist, string Album, TimeSpan Duration);
+public sealed record Track(string Player, string Title, string Artist, string Album, TimeSpan Duration)
+{
+    public long? NeteaseSongId { get; init; }
+}
 
 public sealed record PlaybackSnapshot(Track Track, TimeSpan Position, DateTimeOffset UpdatedAt, bool Playing,
     double Rate, ReadOnlyMemory<byte> Artwork = default)
@@ -25,7 +28,7 @@ public sealed class WindowsPlayback
 {
     private const int MaxArtworkBytes = 4 * 1024 * 1024;
     private GlobalSystemMediaTransportControlsSessionManager? manager;
-    private (string Player, string Title, string Artist, string Album)? artworkTrack;
+    private (string Player, string Title, string Artist, string Album, long? NeteaseSongId)? artworkTrack;
     private ReadOnlyMemory<byte> artwork;
     private DateTimeOffset retryArtworkAt;
 
@@ -52,9 +55,14 @@ public sealed class WindowsPlayback
         if (updated == default || updated > now || (duration <= TimeSpan.Zero && now - updated > TimeSpan.FromMinutes(1)))
             updated = now;
 
-        var track = new Track(session.SourceAppUserModelId, media.Title, media.Artist ?? string.Empty,
-            media.AlbumTitle ?? string.Empty, duration);
-        var identity = (track.Player, track.Title, track.Artist, track.Album);
+        var player = session.SourceAppUserModelId;
+        bool isNetease = NeteaseLyrics.IsPlayer(player);
+        var track = new Track(player, media.Title, media.Artist ?? string.Empty,
+            media.AlbumTitle ?? string.Empty, duration)
+        {
+            NeteaseSongId = isNetease && media.Genres is { } genres ? NeteaseLyrics.ReadSongId(genres) : null
+        };
+        var identity = (track.Player, track.Title, track.Artist, track.Album, track.NeteaseSongId);
         if (artworkTrack != identity)
         {
             artworkTrack = identity;
@@ -68,8 +76,8 @@ public sealed class WindowsPlayback
             artwork = await ReadArtworkAsync(thumbnail, cancellationToken);
         }
 
-        return new(track, timeline.Position - timeline.StartTime, updated, IsPlaying(playback),
-            playback?.PlaybackRate ?? 1, artwork);
+        var rate = isNetease && duration <= TimeSpan.Zero ? 0 : playback?.PlaybackRate ?? 1;
+        return new(track, timeline.Position - timeline.StartTime, updated, IsPlaying(playback), rate, artwork);
     }
 
     public async Task SendCommandAsync(MediaCommand command, CancellationToken cancellationToken)

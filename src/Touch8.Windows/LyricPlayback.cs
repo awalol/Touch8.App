@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using Touch8.Core;
 
 namespace Touch8.Windows;
@@ -6,9 +7,10 @@ namespace Touch8.Windows;
 public sealed class LyricPlayback : IDisposable
 {
     private readonly WindowsPlayback playback = new();
-    private readonly LrcLibLyrics online = new();
+    private readonly NeteaseLyrics netease = new();
+    private readonly LrcLibLyrics lrcLib = new();
     private readonly LyricAnimation animation = new();
-    private readonly Dictionary<Track, LyricDocument?> cache = [];
+    private readonly Dictionary<Track, LyricResult?> cache = [];
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource? lookup;
     private PlaybackSnapshot? snapshot;
@@ -17,7 +19,10 @@ public sealed class LyricPlayback : IDisposable
     private string? detail;
     private bool sessionReadable;
 
-    public string Status => detail ?? "等待 Windows 媒体会话…";
+    public string Status => snapshot is { Track: var track } && track.Duration <= TimeSpan.Zero &&
+        NeteaseLyrics.IsPlayer(track.Player)
+        ? $"{detail} 播放进度不可用，请配置 InfLink-rs。"
+        : detail ?? "等待 Windows 媒体会话…";
     public MediaControlsState MediaControls => sessionReadable ? playback.MediaControls : default;
 
     public Task SendMediaCommandAsync(MediaCommand command) => playback.SendCommandAsync(command, lifetime.Token);
@@ -78,9 +83,9 @@ public sealed class LyricPlayback : IDisposable
             return;
 
         detail = "正在查找同步歌词…";
-        if (cache.TryGetValue(track, out var document))
+        if (cache.TryGetValue(track, out var result))
         {
-            ShowResult(document);
+            ShowResult(result);
             return;
         }
 
@@ -92,27 +97,51 @@ public sealed class LyricPlayback : IDisposable
     {
         try
         {
-            var lyrics = await online.FindAsync(track, cancellationToken);
+            var result = await FindLyricsAsync(track, cancellationToken);
             if (cancellationToken.IsCancellationRequested)
                 return;
 
             if (cache.Count >= 64)
                 cache.Clear();
-            cache[track] = lyrics;
-            ShowResult(lyrics);
+            cache[track] = result;
+            ShowResult(result);
         }
-        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException
-                                          or System.Text.Json.JsonException)
+        catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException)
         {
             if (!cancellationToken.IsCancellationRequested)
                 detail = "在线歌词暂不可用。";
         }
     }
 
-    private void ShowResult(LyricDocument? document)
+    private async Task<LyricResult?> FindLyricsAsync(Track track, CancellationToken cancellationToken)
     {
-        onlineDocument = document;
-        detail = document is null ? "暂无同步歌词。" : "已同步 · LRCLIB";
+        Exception? neteaseError = null;
+        if (NeteaseLyrics.IsPlayer(track.Player))
+        {
+            try
+            {
+                if (await netease.FindAsync(track, cancellationToken) is { } document)
+                    return new(document, "网易云音乐");
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+                exception is HttpRequestException or OperationCanceledException or JsonException)
+            {
+                neteaseError = exception;
+            }
+        }
+
+        if (await lrcLib.FindAsync(track, cancellationToken) is { } fallback)
+            return new(fallback, "LRCLIB");
+        if (neteaseError is not null)
+            throw new HttpRequestException("NetEase Cloud Music lyrics are unavailable.", neteaseError);
+
+        return null;
+    }
+
+    private void ShowResult(LyricResult? result)
+    {
+        onlineDocument = result?.Document;
+        detail = result is null ? "暂无同步歌词。" : $"歌词来源 · {result.Source}";
     }
 
     private void ClearLookup()
@@ -131,4 +160,6 @@ public sealed class LyricPlayback : IDisposable
         ClearLookup();
         lifetime.Dispose();
     }
+
+    private sealed record LyricResult(LyricDocument Document, string Source);
 }
