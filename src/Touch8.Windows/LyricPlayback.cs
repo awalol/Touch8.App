@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Touch8.Core;
@@ -10,31 +11,32 @@ public sealed class LyricPlayback : IDisposable
     private readonly NeteaseLyrics netease = new();
     private readonly LrcLibLyrics lrcLib = new();
     private readonly LyricAnimation animation = new();
+    private readonly LyricTimeline timeline = new();
     private readonly Dictionary<Track, LyricResult?> cache = [];
     private readonly CancellationTokenSource lifetime = new();
     private CancellationTokenSource? lookup;
-    private PlaybackSnapshot? snapshot;
     private Track? requestedTrack;
     private LyricDocument? onlineDocument;
     private string? detail;
     private bool sessionReadable;
 
-    public string Status => snapshot is { Track: var track } && track.Duration <= TimeSpan.Zero &&
+    public string Status => timeline.Snapshot is { Track: var track } && track.Duration <= TimeSpan.Zero &&
         NeteaseLyrics.IsPlayer(track.Player)
         ? $"{detail} 播放进度不可用，请配置 InfLink-rs。"
         : detail ?? "等待 Windows 媒体会话…";
     public MediaControlsState MediaControls => sessionReadable ? playback.MediaControls : default;
+    public bool HasMovingLyrics => onlineDocument is not null && timeline.Snapshot is { Playing: true, Rate: not 0 };
 
     public Task SendMediaCommandAsync(MediaCommand command) => playback.SendCommandAsync(command, lifetime.Token);
 
-    public NowPlayingFrame? NowPlaying => snapshot is { } current
+    public NowPlayingFrame? NowPlaying => timeline.Snapshot is { } current
         ? new(current.Track.Title, current.Track.Artist, current.Artwork)
         : null;
 
-    public LyricFrame Frame(DateTimeOffset now, TimeSpan elapsed, bool reduceMotion)
+    public LyricFrame Frame(TimeSpan elapsed, bool reduceMotion)
     {
-        var position = snapshot?.PositionAt(now) ?? TimeSpan.Zero;
-        string? message = snapshot is not null && onlineDocument is null ? detail : null;
+        var position = timeline.PositionAt(Stopwatch.GetTimestamp());
+        string? message = timeline.Snapshot is not null && onlineDocument is null ? detail : null;
         return animation.Update(onlineDocument, position, elapsed, message, reduceMotion);
     }
 
@@ -50,7 +52,7 @@ public sealed class LyricPlayback : IDisposable
                 {
                     var current = await playback.ReadAsync(cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
-                    snapshot = current;
+                    timeline.Observe(current, DateTimeOffset.UtcNow, Stopwatch.GetTimestamp());
                     sessionReadable = true;
                     RefreshTrack(current?.Track, cancellationToken);
                 }
@@ -59,7 +61,7 @@ public sealed class LyricPlayback : IDisposable
                     if (cancellationToken.IsCancellationRequested)
                         break;
 
-                    snapshot = null;
+                    timeline.Observe(null, DateTimeOffset.UtcNow, Stopwatch.GetTimestamp());
                     sessionReadable = false;
                     ClearLookup();
                     detail = "暂时无法读取 Windows 播放进度。";

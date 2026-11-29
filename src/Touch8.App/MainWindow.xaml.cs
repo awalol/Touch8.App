@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using SkiaSharp;
 using SkiaSharp.Views.Windows;
 using Touch8.Core;
@@ -18,7 +19,7 @@ namespace Touch8.App;
 
 public sealed partial class MainWindow : Window
 {
-    private static readonly TimeSpan FrameInterval = TimeSpan.FromSeconds(1d / 60);
+    private static readonly TimeSpan FrameInterval = TimeSpan.FromMilliseconds(15);
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly BarRenderer renderer = new();
     private readonly VolumeGesture volumeGesture = new();
@@ -27,6 +28,7 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<MediaCommand, Button> mediaTargets = [];
     private readonly LyricPlayback lyrics = new();
     private readonly DispatcherQueueTimer timer;
+    private AnimationTimer? animationTimer;
     private readonly T1TouchBar touchBar;
     private BarLayout layout = LayoutSettings.Load();
     private SystemVolume? audio;
@@ -35,6 +37,8 @@ public sealed partial class MainWindow : Window
     private bool closed;
     private TimeSpan nextVolumePoll;
     private BarFrame? lastFrame;
+    private BarFrame? previewFrame;
+    private bool previewAnimating;
     private Pointer? activePointer;
     private bool displayConnected;
     private bool physicalTouchActive;
@@ -59,6 +63,7 @@ public sealed partial class MainWindow : Window
         timer = DispatcherQueue.CreateTimer();
         timer.Interval = FrameInterval;
         timer.Tick += (_, _) => RenderFrame();
+        animationTimer = AnimationTimer.TryCreate(queue, RenderFrame);
         timer.Start();
         Closed += OnClosed;
         _ = lyrics.PollAsync();
@@ -69,9 +74,16 @@ public sealed partial class MainWindow : Window
 
     private void RenderFrame()
     {
+        if (closed)
+            return;
+
         Tick();
         if (lastFrame is { } frame)
+        {
             touchBar.Show(frame);
+            SetHardwareAnimation(displayConnected && HasLyrics &&
+                (lyrics.HasMovingLyrics || frame.Lyrics.Previous is not null));
+        }
     }
 
     private void Tick()
@@ -88,7 +100,7 @@ public sealed partial class MainWindow : Window
         var time = DateTimeOffset.Now;
         var minute = time.AddTicks(-(time.Ticks % TimeSpan.TicksPerMinute));
         var frame = new BarFrame(layout, minute, volume.Level, volume.Muted, volumeGesture.Panel,
-            lyrics.Frame(time, elapsed, !uiSettings.AnimationsEnabled), Editing, lyrics.NowPlaying, lyrics.MediaControls);
+            lyrics.Frame(clock.Elapsed, !uiSettings.AnimationsEnabled), Editing, lyrics.NowPlaying, lyrics.MediaControls);
         if (lastFrame != frame)
         {
             if (lastFrame is not { } previous || previous.Layout != frame.Layout ||
@@ -97,7 +109,9 @@ public sealed partial class MainWindow : Window
                 UpdateMediaTargets(frame.MediaControls, frame.VolumePanel);
 
             lastFrame = frame;
-            PreviewCanvas.Invalidate();
+            SetPreviewAnimating(frame.Lyrics.Previous is not null && HasLyrics);
+            if (!previewAnimating)
+                UpdatePreview(frame);
         }
 
         string volumeText = volumeAvailable
@@ -107,6 +121,59 @@ public sealed partial class MainWindow : Window
             VolumeStatus.Text = volumeText;
         if (LyricsStatus.Text != lyrics.Status)
             LyricsStatus.Text = lyrics.Status;
+    }
+
+    private bool HasLyrics => BarLayout.Slots.Any(slot => layout[slot] == BarComponent.Lyrics);
+
+    private void SetHardwareAnimation(bool animate)
+    {
+        if (animationTimer is null || animate == animationTimer.IsRunning)
+            return;
+
+        if (!animate)
+        {
+            animationTimer.Stop();
+            timer.Start();
+        }
+        else if (animationTimer.Start())
+        {
+            timer.Stop();
+        }
+        else
+        {
+            animationTimer.Dispose();
+            animationTimer = null;
+        }
+    }
+
+    private void SetPreviewAnimating(bool animate)
+    {
+        if (previewAnimating == animate)
+            return;
+
+        previewAnimating = animate;
+        if (animate)
+            CompositionTarget.Rendering += RenderPreview;
+        else
+            CompositionTarget.Rendering -= RenderPreview;
+    }
+
+    private void RenderPreview(object? sender, object args)
+    {
+        if (lastFrame is not { } frame)
+            return;
+
+        var lyric = lyrics.Frame(clock.Elapsed, !uiSettings.AnimationsEnabled);
+        UpdatePreview(frame with { Lyrics = lyric });
+    }
+
+    private void UpdatePreview(BarFrame frame)
+    {
+        if (previewFrame == frame)
+            return;
+
+        previewFrame = frame;
+        PreviewCanvas.Invalidate();
     }
 
     private void CreateMediaTargets()
@@ -122,7 +189,7 @@ public sealed partial class MainWindow : Window
 
     private void PaintPreview(object? sender, SKPaintSurfaceEventArgs args)
     {
-        if (!closed && lastFrame is { } frame)
+        if (!closed && previewFrame is { } frame)
             renderer.Draw(args.Surface.Canvas, args.Info.Size, frame);
     }
 
@@ -470,6 +537,8 @@ public sealed partial class MainWindow : Window
     {
         closed = true;
         timer.Stop();
+        animationTimer?.Dispose();
+        SetPreviewAnimating(false);
         lyrics.Dispose();
         audio?.Dispose();
         renderer.Dispose();
