@@ -1,6 +1,9 @@
 namespace Touch8.Core;
 
-public sealed record LyricWord(TimeSpan Start, string Text);
+public sealed record LyricWord(TimeSpan Start, string Text)
+{
+    public TimeSpan? End { get; init; }
+}
 
 public sealed record LyricLine(TimeSpan Start, string Text, IReadOnlyList<LyricWord> Words, TimeSpan? End = null);
 
@@ -92,8 +95,9 @@ public sealed class LyricAnimation
         while (wordIndex + 1 < line.Words.Count && line.Words[wordIndex + 1].Start <= position)
             wordIndex++;
 
-        var wordEnd = wordIndex + 1 < line.Words.Count ? line.Words[wordIndex + 1].Start : end;
-        return new(line, wordIndex, Fraction(position, line.Words[wordIndex].Start, wordEnd));
+        var word = line.Words[wordIndex];
+        var wordEnd = word.End ?? (wordIndex + 1 < line.Words.Count ? line.Words[wordIndex + 1].Start : end);
+        return new(line, wordIndex, Fraction(position, word.Start, wordEnd));
     }
 
     private static float Fraction(TimeSpan at, TimeSpan start, TimeSpan end)

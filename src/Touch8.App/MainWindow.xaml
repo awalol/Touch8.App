@@ -74,6 +74,16 @@
                     <TextBlock Text="在线歌词" FontSize="20" FontWeight="SemiBold" />
                     <TextBlock x:Name="LyricsStatus" Text="等待 Windows 媒体会话…" TextWrapping="Wrap"
                                Foreground="{StaticResource SecondaryBrush}" AutomationProperties.LiveSetting="Polite" />
+                    <TextBlock Text="按列表顺序查找，使用第一个有同步歌词的来源。选中来源后可上移或下移。"
+                               Foreground="{StaticResource SecondaryBrush}" TextWrapping="Wrap" />
+                    <ListView x:Name="LyricSourceList" SelectionMode="Single"
+                              AutomationProperties.Name="歌词源优先顺序" SelectionChanged="LyricSourceSelectionChanged"
+                              ScrollViewer.VerticalScrollMode="Disabled" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="MoveLyricSourceUp" Content="上移" IsEnabled="False" Click="MoveLyricSourceUpClicked" />
+                        <Button x:Name="MoveLyricSourceDown" Content="下移" IsEnabled="False" Click="MoveLyricSourceDownClicked" />
+                    </StackPanel>
+                    <InfoBar x:Name="LyricSettingsNotice" Visibility="Collapsed" IsOpen="False" Severity="Warning" />
                 </StackPanel>
             </Border>
         </StackPanel>

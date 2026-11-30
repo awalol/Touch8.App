@@ -31,6 +31,7 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<BarSlot, Button> targets = [];
     private readonly Dictionary<MediaCommand, Button> mediaTargets = [];
     private readonly LyricPlayback lyrics = new();
+    private readonly List<LyricSourceSetting> lyricSources;
     private readonly DispatcherQueueTimer timer;
     private AnimationTimer? animationTimer;
     private readonly T1TouchBar touchBar;
@@ -59,9 +60,10 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
-        (layout, background) = LayoutSettings.Load();
+        (layout, background, lyricSources) = LayoutSettings.Load();
         InitializeComponent();
         BackgroundOptions.SelectedIndex = (int)background;
+        InitializeLyricSources();
         if (AppWindowTitleBar.IsCustomizationSupported())
             AppWindow.TitleBar.PreferredTheme = TitleBarTheme.Dark;
         AppWindow.Resize(new(1040, 565));
@@ -369,19 +371,88 @@ public sealed partial class MainWindow : Window
         RenderFrame();
     }
 
-    private void SaveSettings(string failureMessage)
+    private void InitializeLyricSources()
     {
+        foreach (var setting in lyricSources)
+        {
+            var checkBox = new CheckBox
+            {
+                Content = setting.Source.DisplayName(),
+                IsChecked = setting.Enabled,
+                Tag = setting.Source
+            };
+            checkBox.Click += LyricSourceEnabledChanged;
+            LyricSourceList.Items.Add(checkBox);
+        }
+
+        ApplyLyricSources();
+    }
+
+    private void LyricSourceEnabledChanged(object sender, RoutedEventArgs args)
+    {
+        if (sender is not CheckBox { Tag: LyricSource source } checkBox)
+            return;
+
+        int index = lyricSources.FindIndex(setting => setting.Source == source);
+        lyricSources[index] = new(source, checkBox.IsChecked == true);
+        LyricSourceList.SelectedIndex = index;
+        LyricSourcesChanged();
+    }
+
+    private void LyricSourceSelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        int index = LyricSourceList.SelectedIndex;
+        MoveLyricSourceUp.IsEnabled = index > 0;
+        MoveLyricSourceDown.IsEnabled = index >= 0 && index < lyricSources.Count - 1;
+    }
+
+    private void MoveLyricSourceUpClicked(object sender, RoutedEventArgs args) => MoveLyricSource(-1);
+
+    private void MoveLyricSourceDownClicked(object sender, RoutedEventArgs args) => MoveLyricSource(1);
+
+    private void MoveLyricSource(int offset)
+    {
+        int index = LyricSourceList.SelectedIndex;
+        int destination = index + offset;
+        if (index < 0 || destination < 0 || destination >= lyricSources.Count)
+            return;
+
+        var setting = lyricSources[index];
+        lyricSources.RemoveAt(index);
+        lyricSources.Insert(destination, setting);
+        var row = LyricSourceList.Items[index];
+        LyricSourceList.Items.RemoveAt(index);
+        LyricSourceList.Items.Insert(destination, row);
+        LyricSourceList.SelectedIndex = destination;
+        LyricSourcesChanged();
+    }
+
+    private void ApplyLyricSources() =>
+        lyrics.SetSources(lyricSources.Where(setting => setting.Enabled).Select(setting => setting.Source));
+
+    private void LyricSourcesChanged()
+    {
+        ApplyLyricSources();
+        SaveSettings("无法保存歌词源设置。", LyricSettingsNotice);
+        RenderFrame();
+    }
+
+    private void SaveSettings(string failureMessage, InfoBar? notice = null)
+    {
+        notice ??= SettingsNotice;
         try
         {
-            LayoutSettings.Save(layout, background);
+            LayoutSettings.Save(layout, background, lyricSources);
             SettingsNotice.IsOpen = false;
             SettingsNotice.Visibility = Visibility.Collapsed;
+            LyricSettingsNotice.IsOpen = false;
+            LyricSettingsNotice.Visibility = Visibility.Collapsed;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            SettingsNotice.Message = failureMessage;
-            SettingsNotice.Visibility = Visibility.Visible;
-            SettingsNotice.IsOpen = true;
+            notice.Message = failureMessage;
+            notice.Visibility = Visibility.Visible;
+            notice.IsOpen = true;
         }
     }
 

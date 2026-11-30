@@ -40,11 +40,39 @@ internal sealed class NeteaseLyrics
         if (id is null)
             return null;
 
-        using var response = await GetAsync(FormattableString.Invariant($"/api/song/lyric?id={id}&lv=-1"),
+        try
+        {
+            using var response = await GetAsync(
+                FormattableString.Invariant($"/api/song/lyric/v1?id={id}&lv=-1&yv=-1"), cancellationToken);
+            var root = response.RootElement;
+            if (IsTrue(root, "nolyric") || IsTrue(root, "uncollected") || IsTrue(root, "pureMusic"))
+                return null;
+
+            if (ReadLyrics(root) is { } lyrics)
+                return lyrics;
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested &&
+            exception is HttpRequestException or OperationCanceledException or JsonException)
+        {
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        using var legacyResponse = await GetAsync(FormattableString.Invariant($"/api/song/lyric?id={id}&lv=-1"),
             cancellationToken);
-        var root = response.RootElement;
-        if (IsTrue(root, "nolyric") || IsTrue(root, "uncollected") ||
-            !root.TryGetProperty("lrc", out var lrc) || lrc.ValueKind != JsonValueKind.Object ||
+        var legacyRoot = legacyResponse.RootElement;
+        return IsTrue(legacyRoot, "nolyric") || IsTrue(legacyRoot, "uncollected") ? null : ReadLyrics(legacyRoot);
+    }
+
+    private static LyricDocument? ReadLyrics(JsonElement root)
+    {
+        if (root.TryGetProperty("yrc", out var yrc) && GetText(yrc, "lyric") is { } timedText)
+        {
+            var timed = YrcParser.Parse(timedText);
+            if (timed.Lines.Count > 0)
+                return timed;
+        }
+
+        if (!root.TryGetProperty("lrc", out var lrc) ||
             GetText(lrc, "lyric") is not { } text)
             return null;
 
