@@ -216,8 +216,8 @@ public static class BarGeometry
     public static SKRect PlaybackTimeLabelBounds(SKRect panel, float labelWidth, float thumb, float thumbHalfWidth,
         float finger)
     {
-        const float fingerClearance = 33;
-        const float thumbGap = 6;
+        const float fingerClearance = 18;
+        const float thumbGap = 4;
         finger = Math.Clamp(finger, 0, Width);
         float right = finger + fingerClearance;
         float left = finger - fingerClearance - labelWidth;

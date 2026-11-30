@@ -482,7 +482,7 @@ public sealed partial class MainWindow : Window
         if (progressSlot is { } open && current is not null && progressSong?.IsSameTrack(current) == true)
         {
             float expansion = lastFrame?.PlaybackProgress?.Expansion ?? 0;
-            var (song, panel) = BarGeometry.PlaybackProgressBounds(layout, open, expansion);
+            var (song, panel) = renderer.PlaybackProgressBounds(layout, open, lastFrame?.NowPlaying, expansion);
             var reveal = BarGeometry.PlaybackProgressReveal(panel, expansion);
             if (reveal.Contains(pointerX, pointerY))
             {

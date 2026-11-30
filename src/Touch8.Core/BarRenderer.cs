@@ -21,6 +21,11 @@ public readonly record struct BarFrame(BarLayout Layout, DateTimeOffset Clock, f
 
 public sealed class BarRenderer : IDisposable
 {
+    private const float NowPlayingTextOffset = 33;
+    private const float NowPlayingTextPadding = 4;
+    private const float NowPlayingTitleSize = 12.5f;
+    private const float NowPlayingArtistSize = 9.5f;
+    private const float PlaybackTextGap = 6;
     private static readonly SKColor Background = new(0xff07080a);
     private static readonly SKColor Button = new(0xff24262b);
     private static readonly SKColor PressedButton = new(0xff485865);
@@ -44,6 +49,8 @@ public sealed class BarRenderer : IDisposable
     private SKImage? artwork;
     private ReadOnlyMemory<byte> backgroundCover;
     private ReadOnlyMemory<byte> outgoingBackgroundCover;
+    private (string Title, string Artist, float Width)? measuredMetadata;
+    private float measuredMetadataWidth;
 
     public void Draw(SKCanvas canvas, SKSizeI target, BarFrame frame)
     {
@@ -58,7 +65,7 @@ public sealed class BarRenderer : IDisposable
         float expansion = progress?.Expansion ?? 0;
         var layout = frame.Layout;
         var (progressSongBounds, progressBounds) = progress is { } playback
-            ? BarGeometry.PlaybackProgressBounds(layout, playback.Slot, expansion) : default;
+            ? PlaybackProgressBounds(layout, playback.Slot, frame.NowPlaying, expansion) : default;
         var reveal = BarGeometry.PlaybackProgressReveal(progressBounds, expansion);
 
         foreach (var slot in BarLayout.Slots)
@@ -78,10 +85,7 @@ public sealed class BarRenderer : IDisposable
                         bounds.MidX, bounds.MidY, 13, White);
                     break;
                 case BarComponent.NowPlaying:
-                    var songBounds = progress?.Slot == slot ? progressSongBounds : bounds;
-                    if (progress?.Slot == slot && expansion > 0)
-                        songBounds.Right = Math.Min(songBounds.Right, progressBounds.Left - 2);
-                    DrawNowPlaying(canvas, songBounds, frame.NowPlaying);
+                    DrawNowPlaying(canvas, progress?.Slot == slot ? progressSongBounds : bounds, frame.NowPlaying);
                     break;
                 case BarComponent.MediaControls:
                     break;
@@ -129,6 +133,37 @@ public sealed class BarRenderer : IDisposable
         if (!frame.Editing && frame.VolumePanel is { } panel)
             DrawSlider(canvas, BarGeometry.SliderBounds(frame.Layout, panel.Slot), frame.Volume, frame.Muted,
                 panel.Dragging);
+    }
+
+    public (SKRect Song, SKRect Panel) PlaybackProgressBounds(BarLayout layout, BarSlot slot,
+        NowPlayingFrame? nowPlaying, float expansion)
+    {
+        var (song, panel) = BarGeometry.PlaybackProgressBounds(layout, slot);
+        if (nowPlaying is not { } track)
+            return BarGeometry.PlaybackProgressBounds(layout, slot, expansion);
+
+        float textLeft = song.Left + NowPlayingTextOffset;
+        float width = panel.Left - PlaybackTextGap - NowPlayingTextPadding - textLeft;
+        var metadata = (track.Title, track.Artist, width);
+        if (measuredMetadata != metadata)
+        {
+            var title = FitMetadataLine(track.Title, width, NowPlayingTitleSize);
+            measuredMetadataWidth = textFont.MeasureText(title);
+            if (!string.IsNullOrWhiteSpace(track.Artist))
+            {
+                var artist = FitMetadataLine(track.Artist, width, NowPlayingArtistSize);
+                measuredMetadataWidth = Math.Max(measuredMetadataWidth, textFont.MeasureText(artist));
+            }
+
+            measuredMetadata = metadata;
+        }
+
+        panel.Left = Math.Min(panel.Left, MathF.Ceiling(textLeft + measuredMetadataWidth) + PlaybackTextGap);
+        if (expansion > 0)
+            song.Right = Math.Min(song.Right, panel.Left - PlaybackTextGap + NowPlayingTextPadding);
+        else
+            song.Right = BarGeometry.Bounds(layout, slot).Right;
+        return (song, panel);
     }
 
     private void DrawKeyBackground(SKCanvas canvas, SKRect bounds, bool pressed, float translucency)
@@ -295,8 +330,8 @@ public sealed class BarRenderer : IDisposable
             Text(canvas, "♪", cover.MidX, cover.MidY, 13, Secondary);
         }
 
-        float left = cover.Right + 7;
-        float width = bounds.Right - left - 4;
+        float left = bounds.Left + NowPlayingTextOffset;
+        float width = bounds.Right - left - NowPlayingTextPadding;
         if (frame is not { } track)
         {
             DrawMetadataLine(canvas, "等待播放", left, bounds.MidY, width, 12, Secondary);
@@ -304,9 +339,10 @@ public sealed class BarRenderer : IDisposable
         }
 
         bool hasArtist = !string.IsNullOrWhiteSpace(track.Artist);
-        DrawMetadataLine(canvas, track.Title, left, bounds.MidY - (hasArtist ? 6.5f : 0), width, 12.5f, White);
+        DrawMetadataLine(canvas, track.Title, left, bounds.MidY - (hasArtist ? 6.5f : 0), width,
+            NowPlayingTitleSize, White);
         if (hasArtist)
-            DrawMetadataLine(canvas, track.Artist, left, bounds.MidY + 7.5f, width, 9.5f, Secondary);
+            DrawMetadataLine(canvas, track.Artist, left, bounds.MidY + 7.5f, width, NowPlayingArtistSize, Secondary);
     }
 
     private void DrawPlaybackProgress(SKCanvas canvas, SKRect panel, SKRect reveal,
@@ -371,6 +407,12 @@ public sealed class BarRenderer : IDisposable
     private void DrawMetadataLine(SKCanvas canvas, string text, float x, float centerY, float width, float size,
         SKColor color)
     {
+        text = FitMetadataLine(text, width, size);
+        canvas.DrawText(text, x, Baseline(centerY), SKTextAlign.Left, textFont, Color(color));
+    }
+
+    private string FitMetadataLine(string text, float width, float size)
+    {
         SelectFont(text, size);
         if (textFont.MeasureText(text) > width)
         {
@@ -390,7 +432,7 @@ public sealed class BarRenderer : IDisposable
             text = text[..letters[low]] + "…";
         }
 
-        canvas.DrawText(text, x, Baseline(centerY), SKTextAlign.Left, textFont, Color(color));
+        return text;
     }
 
     private void DrawLyrics(SKCanvas canvas, SKRect bounds, LyricFrame frame, ArtworkPalette? palette)
