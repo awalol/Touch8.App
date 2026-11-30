@@ -57,6 +57,7 @@ public sealed partial class MainWindow : Window
     private PlaybackSnapshot? progressSong;
     private PlaybackContact? progressContact;
     private PlaybackSeek? pendingSeek;
+    private (BarSlot Slot, TimeSpan Until)? nowPlayingTapFeedback;
 
     public MainWindow()
     {
@@ -125,10 +126,14 @@ public sealed partial class MainWindow : Window
         bool animate = uiSettings.AnimationsEnabled;
         var nowPlaying = lyrics.NowPlaying;
         var backgroundFade = backgroundAnimation.Update(background, nowPlaying, elapsed, !animate);
+        BarSlot? pressedNowPlaying = progressContact is { Track: null } contact &&
+            contact.Song.IsSameTrack(lyrics.CurrentPlayback) && IsPlaybackTap(contact)
+            ? contact.Slot
+            : nowPlayingTapFeedback is { } feedback && elapsed < feedback.Until ? feedback.Slot : null;
         var frame = new BarFrame(layout, minute, volume.Level, volume.Muted, volumeGesture.Frame(elapsed, animate),
             lyrics.Frame(elapsed, !animate), Editing, nowPlaying, lyrics.MediaControls,
             volumeGesture.PressedSlot, physicalMediaCommand, background, backgroundFade,
-            progressAnimation.Update(PlaybackProgress(), elapsed, animate));
+            progressAnimation.Update(PlaybackProgress(), elapsed, animate), pressedNowPlaying);
         if (lastFrame != frame)
         {
             if (lastFrame is not { } previous || previous.Layout != frame.Layout ||
@@ -356,6 +361,7 @@ public sealed partial class MainWindow : Window
         layout = next;
         CancelHardwareTouch();
         progressContact = null;
+        nowPlayingTapFeedback = null;
         ClosePlaybackProgress(immediate: true);
         volumeGesture.Cancel(clock.Elapsed, animate: false);
         UpdateSlotLabels();
@@ -475,6 +481,7 @@ public sealed partial class MainWindow : Window
         {
             volumeGesture.Cancel(clock.Elapsed, animate: false);
             progressContact = null;
+            nowPlayingTapFeedback = null;
             ClosePlaybackProgress(immediate: true);
         }
         SlotTargets.Visibility = Editing ? Visibility.Visible : Visibility.Collapsed;
@@ -559,12 +566,14 @@ public sealed partial class MainWindow : Window
 
     private bool PressPlaybackProgress(BarSlot? hit)
     {
+        nowPlayingTapFeedback = null;
         var current = lyrics.CurrentPlayback;
+        var nowPlaying = lastFrame?.NowPlaying;
         BarSlot? songSlot = hit is { } slot && layout[slot] == BarComponent.NowPlaying ? slot : null;
         if (progressSlot is { } open && current is not null && progressSong?.IsSameTrack(current) == true)
         {
             float expansion = lastFrame?.PlaybackProgress?.Expansion ?? 0;
-            var (song, panel) = renderer.PlaybackProgressBounds(layout, open, lastFrame?.NowPlaying, expansion);
+            var (_, panel) = renderer.PlaybackProgressBounds(layout, open, nowPlaying);
             var reveal = BarGeometry.PlaybackProgressReveal(panel, expansion);
             if (reveal.Contains(pointerX, pointerY))
             {
@@ -572,12 +581,10 @@ public sealed partial class MainWindow : Window
                     progressContact = new(current, open, pointerX, pointerY, BarGeometry.PlaybackProgressTrack(panel));
                 return true;
             }
-
-            if (!song.Contains(pointerX, pointerY))
-                songSlot = null;
         }
 
-        if (songSlot is { } selected && current is not null)
+        if (songSlot is { } selected && current is not null &&
+            renderer.PlaybackProgressBounds(layout, selected, nowPlaying).Song.Contains(pointerX, pointerY))
         {
             volumeGesture.Cancel(clock.Elapsed, animate: false);
             progressContact = new(current, selected, pointerX, pointerY, null);
@@ -601,8 +608,9 @@ public sealed partial class MainWindow : Window
                 if (progressSlot == contact.Slot && current.CanSeek)
                     _ = SeekPlaybackAsync(current, PositionOnTrack(track, current));
             }
-            else if (Math.Abs(pointerX - contact.X) <= PlaybackTapSlop && Math.Abs(pointerY - contact.Y) <= PlaybackTapSlop)
+            else if (IsPlaybackTap(contact))
             {
+                nowPlayingTapFeedback = (contact.Slot, clock.Elapsed + MediaTapFeedbackDuration);
                 if (progressSlot == contact.Slot)
                     ClosePlaybackProgress();
                 else
@@ -619,6 +627,9 @@ public sealed partial class MainWindow : Window
         ApplyVolume(volumeGesture.Move(pointerX, pointerY, pointerPressure, elapsed));
         volumeGesture.Release(pointerX, pointerY, elapsed);
     }
+
+    private bool IsPlaybackTap(PlaybackContact contact) =>
+        Math.Abs(pointerX - contact.X) <= PlaybackTapSlop && Math.Abs(pointerY - contact.Y) <= PlaybackTapSlop;
 
     private PlaybackProgressFrame? PlaybackProgress()
     {

@@ -177,8 +177,7 @@ public static class BarGeometry
         return bounds;
     }
 
-    public static (SKRect Song, SKRect Panel) PlaybackProgressBounds(BarLayout layout, BarSlot songSlot,
-        float expansion = 1)
+    public static (SKRect Song, SKRect Panel) PlaybackProgressBounds(BarLayout layout, BarSlot songSlot)
     {
         var song = Bounds(layout, songSlot);
         float right = Width - Edge;
@@ -202,7 +201,7 @@ public static class BarGeometry
         {
             right = song.Right;
             left = Math.Max(song.Left + PlaybackMetadataWidth + Gap, right - MinPlaybackPanelWidth);
-            song.Right += (left - Gap - song.Right) * expansion;
+            song.Right = left - Gap;
         }
 
         return (song, new(left, song.Top, right, song.Bottom));

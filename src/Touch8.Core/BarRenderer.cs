@@ -17,7 +17,7 @@ public readonly record struct BarFrame(BarLayout Layout, DateTimeOffset Clock, f
     VolumePanel? VolumePanel, LyricFrame Lyrics, bool Editing = false, NowPlayingFrame? NowPlaying = null,
     MediaControlsState MediaControls = default, BarSlot? PressedVolumeSlot = null, MediaCommand? PressedMediaKey = null,
     BarBackground Background = BarBackground.None, BackgroundFade? BackgroundFade = null,
-    PlaybackProgressFrame? PlaybackProgress = null);
+    PlaybackProgressFrame? PlaybackProgress = null, BarSlot? PressedNowPlayingSlot = null);
 
 public sealed class BarRenderer : IDisposable
 {
@@ -65,7 +65,7 @@ public sealed class BarRenderer : IDisposable
         float expansion = progress?.Expansion ?? 0;
         var layout = frame.Layout;
         var (progressSongBounds, progressBounds) = progress is { } playback
-            ? PlaybackProgressBounds(layout, playback.Slot, frame.NowPlaying, expansion) : default;
+            ? PlaybackProgressBounds(layout, playback.Slot, frame.NowPlaying) : default;
         var reveal = BarGeometry.PlaybackProgressReveal(progressBounds, expansion);
 
         foreach (var slot in BarLayout.Slots)
@@ -85,7 +85,13 @@ public sealed class BarRenderer : IDisposable
                         bounds.MidX, bounds.MidY, 13, White);
                     break;
                 case BarComponent.NowPlaying:
-                    DrawNowPlaying(canvas, progress?.Slot == slot ? progressSongBounds : bounds, frame.NowPlaying);
+                    var songBounds = bounds;
+                    if (!frame.Editing && frame.NowPlaying is not null)
+                        songBounds = progress?.Slot == slot ? progressSongBounds
+                            : PlaybackProgressBounds(layout, slot, frame.NowPlaying).Song;
+                    if (!frame.Editing && frame.PressedNowPlayingSlot == slot)
+                        DrawKeyBackground(canvas, songBounds, pressed: true, keyTranslucency);
+                    DrawNowPlaying(canvas, songBounds, frame.NowPlaying);
                     break;
                 case BarComponent.MediaControls:
                     break;
@@ -135,11 +141,11 @@ public sealed class BarRenderer : IDisposable
     }
 
     public (SKRect Song, SKRect Panel) PlaybackProgressBounds(BarLayout layout, BarSlot slot,
-        NowPlayingFrame? nowPlaying, float expansion)
+        NowPlayingFrame? nowPlaying)
     {
         var (song, panel) = BarGeometry.PlaybackProgressBounds(layout, slot);
         if (nowPlaying is not { } track)
-            return BarGeometry.PlaybackProgressBounds(layout, slot, expansion);
+            return (song, panel);
 
         float textLeft = song.Left + NowPlayingTextOffset;
         float width = panel.Left - PlaybackTextGap - NowPlayingTextPadding - textLeft;
@@ -158,10 +164,7 @@ public sealed class BarRenderer : IDisposable
         }
 
         panel.Left = Math.Min(panel.Left, MathF.Ceiling(textLeft + measuredMetadataWidth) + PlaybackTextGap);
-        if (expansion > 0)
-            song.Right = Math.Min(song.Right, panel.Left - PlaybackTextGap + NowPlayingTextPadding);
-        else
-            song.Right = BarGeometry.Bounds(layout, slot).Right;
+        song.Right = Math.Min(song.Right, panel.Left - PlaybackTextGap + NowPlayingTextPadding);
         return (song, panel);
     }
 
