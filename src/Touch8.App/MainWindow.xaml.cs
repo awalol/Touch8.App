@@ -31,7 +31,8 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer timer;
     private AnimationTimer? animationTimer;
     private readonly T1TouchBar touchBar;
-    private BarLayout layout = LayoutSettings.Load();
+    private BarLayout layout;
+    private BarBackground background;
     private SystemVolume? audio;
     private VolumeState volume;
     private bool volumeAvailable;
@@ -51,7 +52,9 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
+        (layout, background) = LayoutSettings.Load();
         InitializeComponent();
+        BackgroundOptions.SelectedIndex = (int)background;
         if (AppWindowTitleBar.IsCustomizationSupported())
             AppWindow.TitleBar.PreferredTheme = TitleBarTheme.Dark;
         AppWindow.Resize(new(1040, 565));
@@ -66,6 +69,7 @@ public sealed partial class MainWindow : Window
         timer.Interval = FrameInterval;
         timer.Tick += (_, _) => RenderFrame();
         animationTimer = AnimationTimer.TryCreate(queue, RenderFrame);
+        BackgroundOptions.SelectionChanged += BackgroundChanged;
         timer.Start();
         Closed += OnClosed;
         _ = lyrics.PollAsync();
@@ -106,7 +110,7 @@ public sealed partial class MainWindow : Window
         var minute = time.AddTicks(-(time.Ticks % TimeSpan.TicksPerMinute));
         var frame = new BarFrame(layout, minute, volume.Level, volume.Muted, volumeGesture.Panel,
             lyrics.Frame(clock.Elapsed, !uiSettings.AnimationsEnabled), Editing, lyrics.NowPlaying, lyrics.MediaControls,
-            volumeGesture.PressedSlot, physicalMediaCommand);
+            volumeGesture.PressedSlot, physicalMediaCommand, background);
         if (lastFrame != frame)
         {
             if (lastFrame is not { } previous || previous.Layout != frame.Layout ||
@@ -329,20 +333,35 @@ public sealed partial class MainWindow : Window
         volumeGesture.Cancel();
         UpdateSlotLabels();
         ArrangeSlotTargets();
+        SaveSettings("无法保存布局。");
+        Tick();
+    }
+
+    private void BackgroundChanged(object sender, SelectionChangedEventArgs args)
+    {
+        var next = (BarBackground)BackgroundOptions.SelectedIndex;
+        if (next == background || !Enum.IsDefined(next))
+            return;
+
+        background = next;
+        SaveSettings("无法保存背景选项。");
+        RenderFrame();
+    }
+
+    private void SaveSettings(string failureMessage)
+    {
         try
         {
-            LayoutSettings.Save(layout);
-            LayoutNotice.IsOpen = false;
-            LayoutNotice.Visibility = Visibility.Collapsed;
+            LayoutSettings.Save(layout, background);
+            SettingsNotice.IsOpen = false;
+            SettingsNotice.Visibility = Visibility.Collapsed;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            LayoutNotice.Message = "无法保存布局。";
-            LayoutNotice.Visibility = Visibility.Visible;
-            LayoutNotice.IsOpen = true;
+            SettingsNotice.Message = failureMessage;
+            SettingsNotice.Visibility = Visibility.Visible;
+            SettingsNotice.IsOpen = true;
         }
-
-        Tick();
     }
 
     private void ResetLayoutClicked(object sender, RoutedEventArgs args) => ApplyLayout(BarLayout.Default);

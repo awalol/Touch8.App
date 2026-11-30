@@ -42,6 +42,12 @@
                         </Grid>
                     </Border>
 
+                    <ComboBox x:Name="BackgroundOptions" Header="背景选项" MinWidth="160">
+                        <ComboBoxItem Content="无背景" />
+                        <ComboBoxItem Content="封面取色" />
+                        <ComboBoxItem Content="模糊封面" />
+                    </ComboBox>
+
                     <StackPanel Spacing="4">
                         <TextBlock x:Name="DisplayStatus" Text="T1 显示 · 正在检测…" FontSize="12"
                                    TextWrapping="Wrap" Foreground="{StaticResource SecondaryBrush}" />
@@ -58,7 +64,7 @@
                                    VerticalAlignment="Center" Foreground="{StaticResource SecondaryBrush}" />
                         <Button Grid.Column="1" Content="恢复默认布局" Click="ResetLayoutClicked" />
                     </Grid>
-                    <InfoBar x:Name="LayoutNotice" Visibility="Collapsed" IsOpen="False" Severity="Warning" />
+                    <InfoBar x:Name="SettingsNotice" Visibility="Collapsed" IsOpen="False" Severity="Warning" />
                 </StackPanel>
             </Border>
 

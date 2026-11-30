@@ -4,7 +4,7 @@ using SkiaSharp;
 
 namespace Touch8.Core;
 
-public readonly record struct ArtworkPalette(SKColor Highlight, SKColor Unplayed)
+public readonly record struct ArtworkPalette(SKColor Highlight, SKColor Unplayed, SKColor Background)
 {
     private const int MaxArtworkSize = 4096;
 
@@ -27,7 +27,8 @@ public readonly record struct ArtworkPalette(SKColor Highlight, SKColor Unplayed
 
         var seed = Hct.FromInt(ImageUtils.ColorsFromImage(pixels)[0]);
         return new(new SKColor(Hct.From(seed.Hue, seed.Chroma, 88).ToInt()),
-            new SKColor(Hct.From(seed.Hue, Math.Min(20, seed.Chroma), 68).ToInt()));
+            new SKColor(Hct.From(seed.Hue, Math.Min(20, seed.Chroma), 68).ToInt()),
+            new SKColor(Hct.From(seed.Hue, Math.Min(32, seed.Chroma), 18).ToInt()));
     }
 
     internal static SKBitmap? DecodeArtwork(ReadOnlySpan<byte> bytes, int preferredSize = MaxArtworkSize)

@@ -6,9 +6,17 @@ namespace Touch8.Core;
 public readonly record struct NowPlayingFrame(string Title, string Artist, ReadOnlyMemory<byte> Artwork,
     ArtworkPalette? Palette = null);
 
+public enum BarBackground
+{
+    None,
+    ArtworkColor,
+    BlurredArtwork
+}
+
 public readonly record struct BarFrame(BarLayout Layout, DateTimeOffset Clock, float Volume, bool Muted,
     VolumePanel? VolumePanel, LyricFrame Lyrics, bool Editing = false, NowPlayingFrame? NowPlaying = null,
-    MediaControlsState MediaControls = default, BarSlot? PressedVolumeSlot = null, MediaCommand? PressedMediaKey = null);
+    MediaControlsState MediaControls = default, BarSlot? PressedVolumeSlot = null, MediaCommand? PressedMediaKey = null,
+    BarBackground Background = BarBackground.None);
 
 public sealed class BarRenderer : IDisposable
 {
@@ -18,6 +26,8 @@ public sealed class BarRenderer : IDisposable
     private static readonly SKColor White = new(0xfff2f3f7);
     private static readonly SKColor Secondary = new(0xff818894);
     private static readonly SKColor Accent = new(0xffb6edff);
+    private static readonly SKRect BarBounds = new(0, 0, BarGeometry.Width, BarGeometry.Height);
+    private static readonly SKSamplingOptions LinearSampling = new(SKFilterMode.Linear);
     private static readonly MediaCommand[] MediaKeys = Enum.GetValues<MediaCommand>();
 
     private readonly SKPaint paint = new() { IsAntialias = true };
@@ -27,16 +37,17 @@ public sealed class BarRenderer : IDisposable
     private readonly SKFont textFont = new() { Edging = SKFontEdging.Antialias, Subpixel = true };
     private ReadOnlyMemory<byte> artworkBytes;
     private SKImage? artwork;
+    private SKImage? blurredArtwork;
 
     public void Draw(SKCanvas canvas, SKSizeI target, BarFrame frame)
     {
         if (target.Width <= 0 || target.Height <= 0)
             return;
 
-        canvas.Clear(Background);
         using var restore = new SKAutoCanvasRestore(canvas);
         canvas.Scale(target.Width / BarGeometry.Width, target.Height / BarGeometry.Height);
         UpdateArtwork(frame.NowPlaying?.Artwork ?? default);
+        DrawBackground(canvas, frame);
 
         foreach (var slot in BarLayout.Slots)
         {
@@ -125,12 +136,49 @@ public sealed class BarRenderer : IDisposable
         artworkBytes = bytes;
         artwork?.Dispose();
         artwork = null;
+        blurredArtwork?.Dispose();
+        blurredArtwork = null;
         using var bitmap = ArtworkPalette.DecodeArtwork(bytes.Span);
         if (bitmap is not null)
         {
             bitmap.SetImmutable();
             artwork = SKImage.FromBitmap(bitmap);
         }
+    }
+
+    private void DrawBackground(SKCanvas canvas, BarFrame frame)
+    {
+        canvas.Clear(frame.Background == BarBackground.ArtworkColor
+            ? frame.NowPlaying?.Palette?.Background ?? Background
+            : Background);
+
+        if (frame.Background == BarBackground.BlurredArtwork && artwork is { } image)
+        {
+            blurredArtwork ??= CreateBlurredArtwork(image);
+            canvas.DrawImage(blurredArtwork, BarBounds, LinearSampling);
+        }
+    }
+
+    private static SKImage CreateBlurredArtwork(SKImage image)
+    {
+        using var surface = SKSurface.Create(new SKImageInfo((int)BarGeometry.Width, (int)BarGeometry.Height));
+        using var blur = SKImageFilter.CreateBlur(16, 8, SKShaderTileMode.Clamp);
+        using var blurPaint = new SKPaint { ImageFilter = blur };
+        var canvas = surface.Canvas;
+        canvas.Clear(Background);
+        canvas.DrawImage(image, CoverCrop(image, BarBounds), BarBounds, LinearSampling, blurPaint);
+        canvas.DrawColor(Background.WithAlpha(201), SKBlendMode.SrcOver);
+        return surface.Snapshot();
+    }
+
+    private static SKRect CoverCrop(SKImage image, SKRect destination)
+    {
+        float scale = Math.Max(destination.Width / image.Width, destination.Height / image.Height);
+        float halfWidth = destination.Width / (2 * scale);
+        float halfHeight = destination.Height / (2 * scale);
+        float centerX = image.Width / 2f;
+        float centerY = image.Height / 2f;
+        return new(centerX - halfWidth, centerY - halfHeight, centerX + halfWidth, centerY + halfHeight);
     }
 
     private void DrawNowPlaying(SKCanvas canvas, SKRect bounds, NowPlayingFrame? frame)
@@ -141,10 +189,7 @@ public sealed class BarRenderer : IDisposable
             using var restore = new SKAutoCanvasRestore(canvas);
             using var rounded = new SKRoundRect(cover, 4, 4);
             canvas.ClipRoundRect(rounded, antialias: true);
-            float crop = Math.Min(image.Width, image.Height) / 2f;
-            var source = new SKRect(image.Width / 2f - crop, image.Height / 2f - crop,
-                image.Width / 2f + crop, image.Height / 2f + crop);
-            canvas.DrawImage(image, source, cover, new SKSamplingOptions(SKFilterMode.Linear));
+            canvas.DrawImage(image, CoverCrop(image, cover), cover, LinearSampling);
         }
         else
         {
@@ -329,6 +374,7 @@ public sealed class BarRenderer : IDisposable
 
     public void Dispose()
     {
+        blurredArtwork?.Dispose();
         artwork?.Dispose();
         textFont.Dispose();
         foreach (var font in fallbackFonts.Values.Distinct())
