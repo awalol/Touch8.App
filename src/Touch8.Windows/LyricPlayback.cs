@@ -27,6 +27,7 @@ public sealed class LyricPlayback : IDisposable
         : detail ?? "等待 Windows 媒体会话…";
     public MediaControlsState MediaControls => sessionReadable ? playback.MediaControls : default;
     public bool HasMovingLyrics => onlineDocument is not null && timeline.Snapshot is { Playing: true, Rate: not 0 };
+    public bool SweepLineOnlyLyrics { get; set; }
 
     public void SetSources(IEnumerable<LyricSource> enabledSources)
     {
@@ -61,7 +62,7 @@ public sealed class LyricPlayback : IDisposable
     public LyricFrame Frame(TimeSpan elapsed, bool reduceMotion)
     {
         string? message = timeline.Snapshot is not null && onlineDocument is null ? detail : null;
-        return animation.Update(onlineDocument, Position, elapsed, message, reduceMotion);
+        return animation.Update(onlineDocument, Position, elapsed, message, reduceMotion, SweepLineOnlyLyrics);
     }
 
     public async Task PollAsync()

@@ -31,7 +31,10 @@ public sealed class LyricDocument(IEnumerable<LyricLine> lines)
     }
 }
 
-public sealed record LyricSweep(LyricLine Line, int CompletedWords, float Progress);
+public sealed record LyricSweep(LyricLine Line, int CompletedWords, float Progress)
+{
+    public bool HighlightWholeLine { get; init; }
+}
 
 public readonly record struct LyricFrame(LyricSweep? Current, LyricSweep? Previous, float Transition, string? Message);
 
@@ -46,7 +49,7 @@ public sealed class LyricAnimation
     private TimeSpan rollDuration;
 
     public LyricFrame Update(LyricDocument? next, TimeSpan position, TimeSpan now, string? message,
-        bool reduceMotion = false)
+        bool reduceMotion = false, bool sweepLineOnlyLyrics = false)
     {
         int index = next?.FindLine(position) ?? -1;
         bool reset = !ReferenceEquals(document, next) || (position - lastPosition).Duration() > TimeSpan.FromSeconds(1.2);
@@ -77,13 +80,16 @@ public sealed class LyricAnimation
         float progress = previousIndex < 0 ? 1 : Math.Clamp((float)((now - rollStart) / rollDuration), 0, 1);
         if (progress >= 1)
             previousIndex = -1;
-        var previous = previousIndex >= 0 ? Sweep(next, previousIndex, position) : null;
-        return new(Sweep(next, index, position), previous, progress, null);
+        var previous = previousIndex >= 0 ? Sweep(next, previousIndex, position, sweepLineOnlyLyrics) : null;
+        return new(Sweep(next, index, position, sweepLineOnlyLyrics), previous, progress, null);
     }
 
-    private static LyricSweep Sweep(LyricDocument lyrics, int index, TimeSpan position)
+    private static LyricSweep Sweep(LyricDocument lyrics, int index, TimeSpan position, bool sweepLineOnlyLyrics)
     {
         var line = lyrics.Lines[index];
+        if (line.Words.Count == 0 && !sweepLineOnlyLyrics)
+            return new(line, 0, 1) { HighlightWholeLine = true };
+
         var end = line.End ?? (index + 1 < lyrics.Lines.Count
             ? lyrics.Lines[index + 1].Start
             : (line.Words.Count == 0 ? line.Start : line.Words[^1].Start) + TimeSpan.FromSeconds(4));

@@ -60,9 +60,10 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
-        (layout, background, lyricSources) = LayoutSettings.Load();
+        (layout, background, lyricSources, lyrics.SweepLineOnlyLyrics) = LayoutSettings.Load();
         InitializeComponent();
         BackgroundOptions.SelectedIndex = (int)background;
+        LineLyricSweep.IsOn = lyrics.SweepLineOnlyLyrics;
         InitializeLyricSources();
         if (AppWindowTitleBar.IsCustomizationSupported())
             AppWindow.TitleBar.PreferredTheme = TitleBarTheme.Dark;
@@ -79,6 +80,7 @@ public sealed partial class MainWindow : Window
         timer.Tick += (_, _) => RenderFrame();
         animationTimer = AnimationTimer.TryCreate(queue, RenderFrame);
         BackgroundOptions.SelectionChanged += BackgroundChanged;
+        LineLyricSweep.Toggled += LineLyricSweepChanged;
         timer.Start();
         Closed += OnClosed;
         _ = lyrics.PollAsync();
@@ -96,9 +98,10 @@ public sealed partial class MainWindow : Window
         if (lastFrame is { } frame)
         {
             touchBar.Show(frame);
+            bool lyricSweep = lyrics.HasMovingLyrics && frame.Lyrics.Current is { HighlightWholeLine: false };
             SetHardwareAnimation(displayConnected && (frame.BackgroundFade is not null ||
                 frame.PlaybackProgress is { Animating: true } ||
-                (HasLyrics && (lyrics.HasMovingLyrics || frame.Lyrics.Previous is not null))));
+                (HasLyrics && (lyricSweep || frame.Lyrics.Previous is not null))));
         }
     }
 
@@ -437,12 +440,19 @@ public sealed partial class MainWindow : Window
         RenderFrame();
     }
 
+    private void LineLyricSweepChanged(object sender, RoutedEventArgs args)
+    {
+        lyrics.SweepLineOnlyLyrics = LineLyricSweep.IsOn;
+        SaveSettings("无法保存强制逐行歌词扫色设置。", LyricSettingsNotice);
+        RenderFrame();
+    }
+
     private void SaveSettings(string failureMessage, InfoBar? notice = null)
     {
         notice ??= SettingsNotice;
         try
         {
-            LayoutSettings.Save(layout, background, lyricSources);
+            LayoutSettings.Save(layout, background, lyricSources, lyrics.SweepLineOnlyLyrics);
             SettingsNotice.IsOpen = false;
             SettingsNotice.Visibility = Visibility.Collapsed;
             LyricSettingsNotice.IsOpen = false;

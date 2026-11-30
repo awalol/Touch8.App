@@ -11,7 +11,8 @@ internal static class LayoutSettings
     private static readonly string PathToFile = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Touch8", "layout.json");
 
-    public static (BarLayout Layout, BarBackground Background, List<LyricSourceSetting> LyricSources) Load()
+    public static (BarLayout Layout, BarBackground Background, List<LyricSourceSetting> LyricSources,
+        bool SweepLineOnlyLyrics) Load()
     {
         try
         {
@@ -19,40 +20,43 @@ internal static class LayoutSettings
             var current = JsonSerializer.Deserialize<StoredLayout>(json);
             if (current?.Layout is { } layout && BarLayout.Slots.All(slot => Enum.IsDefined(layout[slot])))
                 return (layout, Enum.IsDefined(current.Background) ? current.Background : BarBackground.None,
-                    ResolveLyricSources(current.LyricSources));
+                    ResolveLyricSources(current.LyricSources), current.SweepLineOnlyLyrics);
 
             var older = JsonSerializer.Deserialize<BarLayout>(json);
             if (older is not null && BarLayout.Slots.All(slot => Enum.IsDefined(older[slot])))
             {
                 if (older == new BarLayout(BarComponent.Empty, BarComponent.Lyrics, BarComponent.Volume,
                     BarComponent.Clock))
-                    return (BarLayout.Default, BarBackground.None, ResolveLyricSources());
+                    return (BarLayout.Default, BarBackground.None, ResolveLyricSources(), false);
 
                 foreach (var slot in BarLayout.Slots)
                 {
                     if (slot != BarSlot.LeftSecondary && older[slot] == BarComponent.Empty)
-                        return (older.With(slot, BarComponent.NowPlaying), BarBackground.None, ResolveLyricSources());
+                        return (older.With(slot, BarComponent.NowPlaying), BarBackground.None, ResolveLyricSources(),
+                            false);
                 }
 
-                return (older, BarBackground.None, ResolveLyricSources());
+                return (older, BarBackground.None, ResolveLyricSources(), false);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
         {
-            return (BarLayout.Default, BarBackground.None, ResolveLyricSources());
+            return (BarLayout.Default, BarBackground.None, ResolveLyricSources(), false);
         }
 
-        return (BarLayout.Default, BarBackground.None, ResolveLyricSources());
+        return (BarLayout.Default, BarBackground.None, ResolveLyricSources(), false);
     }
 
-    public static void Save(BarLayout layout, BarBackground background, IReadOnlyList<LyricSourceSetting> lyricSources)
+    public static void Save(BarLayout layout, BarBackground background, IReadOnlyList<LyricSourceSetting> lyricSources,
+        bool sweepLineOnlyLyrics)
     {
         var folder = Path.GetDirectoryName(PathToFile)!;
         Directory.CreateDirectory(folder);
         var temporary = Path.Combine(folder, $"{Guid.NewGuid():N}.tmp");
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(new StoredLayout(layout, background, lyricSources)));
+            var settings = new StoredLayout(layout, background, lyricSources, sweepLineOnlyLyrics);
+            File.WriteAllText(temporary, JsonSerializer.Serialize(settings));
             File.Move(temporary, PathToFile, overwrite: true);
         }
         finally
@@ -69,5 +73,5 @@ internal static class LayoutSettings
             .ToList();
 
     private sealed record StoredLayout(BarLayout Layout, BarBackground Background = BarBackground.None,
-        IReadOnlyList<LyricSourceSetting>? LyricSources = null);
+        IReadOnlyList<LyricSourceSetting>? LyricSources = null, bool SweepLineOnlyLyrics = false);
 }

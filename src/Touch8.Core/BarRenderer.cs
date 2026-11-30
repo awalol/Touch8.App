@@ -464,6 +464,16 @@ public sealed class BarRenderer : IDisposable
         var lyric = sweep.Line.Text;
         SelectFont(lyric, 15);
         float width = textFont.MeasureText(lyric);
+        float available = bounds.Width - 16;
+        float overflow = Math.Max(0, width - available);
+        float baseline = Baseline(centerY);
+        if (sweep.HighlightWholeLine)
+        {
+            float lineLeft = overflow == 0 ? bounds.MidX - width / 2 : bounds.Left + 8;
+            canvas.DrawText(lyric, lineLeft, baseline, SKTextAlign.Left, textFont, Color(Fade(highlight, opacity)));
+            return;
+        }
+
         float highlighted = width * sweep.Progress;
         if (sweep.Line.Words.Count > 0)
         {
@@ -473,12 +483,9 @@ public sealed class BarRenderer : IDisposable
             highlighted = start + (textFont.MeasureText(active) - start) * sweep.Progress;
         }
 
-        float available = bounds.Width - 16;
-        float overflow = Math.Max(0, width - available);
         float left = overflow == 0
             ? bounds.MidX - width / 2
             : bounds.Left + 8 - Math.Clamp(highlighted - available / 2, 0, overflow);
-        float baseline = Baseline(centerY);
         canvas.DrawText(lyric, left, baseline, SKTextAlign.Left, textFont, Color(Fade(unplayed, opacity)));
         using var restore = new SKAutoCanvasRestore(canvas);
         canvas.ClipRect(new SKRect(left - 2, bounds.Top, left + highlighted, bounds.Bottom), antialias: true);
