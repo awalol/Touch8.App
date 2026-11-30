@@ -11,7 +11,7 @@ public sealed record Track(string Player, string Title, string Artist, string Al
 }
 
 public sealed record PlaybackSnapshot(Track Track, TimeSpan Position, DateTimeOffset UpdatedAt, bool Playing,
-    double Rate, ReadOnlyMemory<byte> Artwork = default)
+    double Rate, ReadOnlyMemory<byte> Artwork = default, ArtworkPalette? Palette = null)
 {
     public TimeSpan PositionAt(DateTimeOffset now)
     {
@@ -30,6 +30,7 @@ public sealed class WindowsPlayback
     private GlobalSystemMediaTransportControlsSessionManager? manager;
     private (string Player, string Title, string Artist, string Album, long? NeteaseSongId)? artworkTrack;
     private ReadOnlyMemory<byte> artwork;
+    private ArtworkPalette? artworkPalette;
     private DateTimeOffset retryArtworkAt;
 
     public MediaControlsState MediaControls { get; private set; }
@@ -45,6 +46,7 @@ public sealed class WindowsPlayback
         {
             artworkTrack = null;
             artwork = default;
+            artworkPalette = null;
             return null;
         }
 
@@ -67,17 +69,24 @@ public sealed class WindowsPlayback
         {
             artworkTrack = identity;
             artwork = default;
+            artworkPalette = null;
             retryArtworkAt = now;
         }
 
         if (artwork.IsEmpty && media.Thumbnail is { } thumbnail && now >= retryArtworkAt)
         {
             retryArtworkAt = now + TimeSpan.FromSeconds(3);
-            artwork = await ReadArtworkAsync(thumbnail, cancellationToken);
+            var bytes = await ReadArtworkAsync(thumbnail, cancellationToken);
+            if (!bytes.IsEmpty)
+            {
+                artworkPalette = await Task.Run(() => ArtworkPalette.FromArtwork(bytes.Span), cancellationToken);
+                artwork = bytes;
+            }
         }
 
         var rate = isNetease && duration <= TimeSpan.Zero ? 0 : playback?.PlaybackRate ?? 1;
-        return new(track, timeline.Position - timeline.StartTime, updated, IsPlaying(playback), rate, artwork);
+        return new(track, timeline.Position - timeline.StartTime, updated, IsPlaying(playback), rate, artwork,
+            artworkPalette);
     }
 
     public async Task SendCommandAsync(MediaCommand command, CancellationToken cancellationToken)

@@ -3,7 +3,8 @@ using SkiaSharp;
 
 namespace Touch8.Core;
 
-public readonly record struct NowPlayingFrame(string Title, string Artist, ReadOnlyMemory<byte> Artwork);
+public readonly record struct NowPlayingFrame(string Title, string Artist, ReadOnlyMemory<byte> Artwork,
+    ArtworkPalette? Palette = null);
 
 public readonly record struct BarFrame(BarLayout Layout, DateTimeOffset Clock, float Volume, bool Muted,
     VolumePanel? VolumePanel, LyricFrame Lyrics, bool Editing = false, NowPlayingFrame? NowPlaying = null,
@@ -58,7 +59,7 @@ public sealed class BarRenderer : IDisposable
                     DrawMediaControls(canvas, bounds, frame.MediaControls, frame.Editing ? null : frame.PressedMediaKey);
                     break;
                 case BarComponent.Lyrics:
-                    DrawLyrics(canvas, bounds, frame.Lyrics);
+                    DrawLyrics(canvas, bounds, frame.Lyrics, frame.NowPlaying?.Palette);
                     break;
                 case BarComponent.Empty when frame.Editing:
                     Text(canvas, "+", bounds.MidX, bounds.MidY, 14, Secondary);
@@ -124,15 +125,7 @@ public sealed class BarRenderer : IDisposable
         artworkBytes = bytes;
         artwork?.Dispose();
         artwork = null;
-        if (bytes.IsEmpty)
-            return;
-
-        using var data = SKData.CreateCopy(bytes.Span);
-        using var codec = SKCodec.Create(data);
-        if (codec is null || codec.Info.Width is <= 0 or > 4096 || codec.Info.Height is <= 0 or > 4096)
-            return;
-
-        using var bitmap = SKBitmap.Decode(codec);
+        using var bitmap = ArtworkPalette.DecodeArtwork(bytes.Span);
         if (bitmap is not null)
         {
             bitmap.SetImmutable();
@@ -198,7 +191,7 @@ public sealed class BarRenderer : IDisposable
         canvas.DrawText(text, x, Baseline(centerY), SKTextAlign.Left, textFont, Color(color));
     }
 
-    private void DrawLyrics(SKCanvas canvas, SKRect bounds, LyricFrame frame)
+    private void DrawLyrics(SKCanvas canvas, SKRect bounds, LyricFrame frame, ArtworkPalette? palette)
     {
         using var restore = new SKAutoCanvasRestore(canvas);
         canvas.ClipRect(new(bounds.Left + 6, bounds.Top, bounds.Right - 6, bounds.Bottom));
@@ -211,15 +204,18 @@ public sealed class BarRenderer : IDisposable
 
         float progress = frame.Transition;
         float transition = progress * progress * (3 - 2 * progress);
+        var unplayed = palette?.Unplayed ?? Secondary;
+        var highlight = palette?.Highlight ?? Accent;
         const float travel = 20;
         if (frame.Previous is { } previous)
-            DrawSweep(canvas, bounds, previous, bounds.MidY - transition * travel, 1 - transition);
+            DrawSweep(canvas, bounds, previous, bounds.MidY - transition * travel, 1 - transition, unplayed, highlight);
 
         if (transition > 0)
-            DrawSweep(canvas, bounds, current, bounds.MidY + (1 - transition) * travel, transition);
+            DrawSweep(canvas, bounds, current, bounds.MidY + (1 - transition) * travel, transition, unplayed, highlight);
     }
 
-    private void DrawSweep(SKCanvas canvas, SKRect bounds, LyricSweep sweep, float centerY, float opacity)
+    private void DrawSweep(SKCanvas canvas, SKRect bounds, LyricSweep sweep, float centerY, float opacity,
+        SKColor unplayed, SKColor highlight)
     {
         var lyric = sweep.Line.Text;
         SelectFont(lyric, 15);
@@ -239,10 +235,10 @@ public sealed class BarRenderer : IDisposable
             ? bounds.MidX - width / 2
             : bounds.Left + 8 - Math.Clamp(highlighted - available / 2, 0, overflow);
         float baseline = Baseline(centerY);
-        canvas.DrawText(lyric, left, baseline, SKTextAlign.Left, textFont, Color(Fade(Secondary, opacity)));
+        canvas.DrawText(lyric, left, baseline, SKTextAlign.Left, textFont, Color(Fade(unplayed, opacity)));
         using var restore = new SKAutoCanvasRestore(canvas);
         canvas.ClipRect(new SKRect(left - 2, bounds.Top, left + highlighted, bounds.Bottom), antialias: true);
-        canvas.DrawText(lyric, left, baseline, SKTextAlign.Left, textFont, Color(Fade(Accent, opacity)));
+        canvas.DrawText(lyric, left, baseline, SKTextAlign.Left, textFont, Color(Fade(highlight, opacity)));
     }
 
     private void DrawSlider(SKCanvas canvas, SKRect panel, float volume, bool muted, bool dragging)

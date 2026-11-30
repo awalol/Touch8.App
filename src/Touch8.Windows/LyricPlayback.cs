@@ -30,7 +30,7 @@ public sealed class LyricPlayback : IDisposable
     public Task SendMediaCommandAsync(MediaCommand command) => playback.SendCommandAsync(command, lifetime.Token);
 
     public NowPlayingFrame? NowPlaying => timeline.Snapshot is { } current
-        ? new(current.Track.Title, current.Track.Artist, current.Artwork)
+        ? new(current.Track.Title, current.Track.Artist, current.Artwork, current.Palette)
         : null;
 
     public LyricFrame Frame(TimeSpan elapsed, bool reduceMotion)

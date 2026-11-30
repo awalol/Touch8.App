@@ -3,6 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="MaterialColorUtilities" Version="0.3.0" />
     <PackageReference Include="SkiaSharp" Version="3.119.4" />
   </ItemGroup>
 </Project>
