@@ -59,6 +59,9 @@ public static class BarGeometry
 {
     public const float Width = 1004;
     public const float Height = 30;
+    private const float PlaybackTrackInset = 13;
+    private const float MinPlaybackPanelWidth = 64;
+    private const float PlaybackMetadataWidth = 80;
     private const float Edge = 10;
     private const float Gap = 6;
     private const float MediaKeyWidth = 44;
@@ -173,7 +176,8 @@ public static class BarGeometry
         return bounds;
     }
 
-    public static SKRect PlaybackProgressBounds(BarLayout layout, BarSlot songSlot)
+    public static (SKRect Song, SKRect Panel) PlaybackProgressBounds(BarLayout layout, BarSlot songSlot,
+        float expansion = 1)
     {
         var song = Bounds(layout, songSlot);
         float right = Width - Edge;
@@ -192,11 +196,19 @@ public static class BarGeometry
             }
         }
 
-        return new(song.Left + 32, song.Top, right, song.Bottom);
+        float left = song.Right + Gap;
+        if (right - left < MinPlaybackPanelWidth)
+        {
+            right = song.Right;
+            left = Math.Max(song.Left + PlaybackMetadataWidth + Gap, right - MinPlaybackPanelWidth);
+            song.Right += (left - Gap - song.Right) * expansion;
+        }
+
+        return (song, new(left, song.Top, right, song.Bottom));
     }
 
     public static SKRect PlaybackProgressTrack(SKRect panel) =>
-        new(panel.Left + 13, panel.Top + 2, panel.Right - 13, panel.Bottom - 2);
+        new(panel.Left + PlaybackTrackInset, panel.Top + 2, panel.Right - PlaybackTrackInset, panel.Bottom - 2);
 
     public static SKRect PlaybackProgressReveal(SKRect panel, float expansion) =>
         new(panel.Left, panel.Top, panel.Left + panel.Width * expansion, panel.Bottom);

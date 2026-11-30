@@ -478,22 +478,27 @@ public sealed partial class MainWindow : Window
     private bool PressPlaybackProgress(BarSlot? hit)
     {
         var current = lyrics.CurrentPlayback;
+        BarSlot? songSlot = hit is { } slot && layout[slot] == BarComponent.NowPlaying ? slot : null;
         if (progressSlot is { } open && current is not null && progressSong?.IsSameTrack(current) == true)
         {
-            var panel = BarGeometry.PlaybackProgressBounds(layout, open);
-            if (panel.Contains(pointerX, pointerY))
+            float expansion = lastFrame?.PlaybackProgress?.Expansion ?? 0;
+            var (song, panel) = BarGeometry.PlaybackProgressBounds(layout, open, expansion);
+            var reveal = BarGeometry.PlaybackProgressReveal(panel, expansion);
+            if (reveal.Contains(pointerX, pointerY))
             {
-                var reveal = BarGeometry.PlaybackProgressReveal(panel, lastFrame?.PlaybackProgress?.Expansion ?? 0);
-                if (current.CanSeek && reveal.Contains(pointerX, pointerY))
+                if (current.CanSeek)
                     progressContact = new(current, open, pointerX, pointerY, BarGeometry.PlaybackProgressTrack(panel));
                 return true;
             }
+
+            if (!song.Contains(pointerX, pointerY))
+                songSlot = null;
         }
 
-        if (hit is { } slot && layout[slot] == BarComponent.NowPlaying && current is not null)
+        if (songSlot is { } selected && current is not null)
         {
             volumeGesture.Cancel();
-            progressContact = new(current, slot, pointerX, pointerY, null);
+            progressContact = new(current, selected, pointerX, pointerY, null);
             return true;
         }
 

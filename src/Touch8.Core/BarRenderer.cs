@@ -57,8 +57,8 @@ public sealed class BarRenderer : IDisposable
         var progress = frame.Editing ? null : frame.PlaybackProgress;
         float expansion = progress?.Expansion ?? 0;
         var layout = frame.Layout;
-        var progressBounds = progress is { } playback ? BarGeometry.PlaybackProgressBounds(layout, playback.Slot)
-            : SKRect.Empty;
+        var (progressSongBounds, progressBounds) = progress is { } playback
+            ? BarGeometry.PlaybackProgressBounds(layout, playback.Slot, expansion) : default;
         var reveal = BarGeometry.PlaybackProgressReveal(progressBounds, expansion);
 
         foreach (var slot in BarLayout.Slots)
@@ -78,13 +78,10 @@ public sealed class BarRenderer : IDisposable
                         bounds.MidX, bounds.MidY, 13, White);
                     break;
                 case BarComponent.NowPlaying:
-                    using (var metadataLayer = new SKAutoCanvasRestore(canvas))
-                    {
-                        bool covered = progress?.Slot == slot;
-                        if (covered && expansion > 0)
-                            canvas.ClipRect(reveal, SKClipOperation.Difference);
-                        DrawNowPlaying(canvas, bounds, frame.NowPlaying, covered ? 1 - expansion : 1);
-                    }
+                    var songBounds = progress?.Slot == slot ? progressSongBounds : bounds;
+                    if (progress?.Slot == slot && expansion > 0)
+                        songBounds.Right = Math.Min(songBounds.Right, progressBounds.Left - 2);
+                    DrawNowPlaying(canvas, songBounds, frame.NowPlaying);
                     break;
                 case BarComponent.MediaControls:
                     break;
@@ -282,7 +279,7 @@ public sealed class BarRenderer : IDisposable
         return new(centerX - halfWidth, centerY - halfHeight, centerX + halfWidth, centerY + halfHeight);
     }
 
-    private void DrawNowPlaying(SKCanvas canvas, SKRect bounds, NowPlayingFrame? frame, float metadataOpacity)
+    private void DrawNowPlaying(SKCanvas canvas, SKRect bounds, NowPlayingFrame? frame)
     {
         var cover = new SKRect(bounds.Left + 2, bounds.Top + 1, bounds.Left + 26, bounds.Bottom - 1);
         if (artwork is { } image)
@@ -298,23 +295,18 @@ public sealed class BarRenderer : IDisposable
             Text(canvas, "♪", cover.MidX, cover.MidY, 13, Secondary);
         }
 
-        if (metadataOpacity <= 0)
-            return;
-
         float left = cover.Right + 7;
         float width = bounds.Right - left - 4;
         if (frame is not { } track)
         {
-            DrawMetadataLine(canvas, "等待播放", left, bounds.MidY, width, 12, Fade(Secondary, metadataOpacity));
+            DrawMetadataLine(canvas, "等待播放", left, bounds.MidY, width, 12, Secondary);
             return;
         }
 
         bool hasArtist = !string.IsNullOrWhiteSpace(track.Artist);
-        DrawMetadataLine(canvas, track.Title, left, bounds.MidY - (hasArtist ? 6.5f : 0), width, 12.5f,
-            Fade(White, metadataOpacity));
+        DrawMetadataLine(canvas, track.Title, left, bounds.MidY - (hasArtist ? 6.5f : 0), width, 12.5f, White);
         if (hasArtist)
-            DrawMetadataLine(canvas, track.Artist, left, bounds.MidY + 7.5f, width, 9.5f,
-                Fade(Secondary, metadataOpacity));
+            DrawMetadataLine(canvas, track.Artist, left, bounds.MidY + 7.5f, width, 9.5f, Secondary);
     }
 
     private void DrawPlaybackProgress(SKCanvas canvas, SKRect panel, SKRect reveal,
