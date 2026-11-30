@@ -23,22 +23,22 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="实时预览" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" />
-                        <ToggleButton Grid.Column="1" x:Name="EditMode" IsChecked="True"
+                        <ToggleButton Grid.Column="1" x:Name="EditMode" IsChecked="False"
                                       AutomationProperties.Name="编辑布局" Click="EditModeClicked" Content="编辑布局" />
                     </Grid>
                     <TextBlock x:Name="ModeHelp" Foreground="{StaticResource SecondaryBrush}" TextWrapping="Wrap"
-                               Text="点击预览中的位置，添加、移动或移除组件。" />
+                               Text="点按媒体键控制播放，按住音量键再左右拖动。" />
 
                     <Border Background="#07080A" BorderBrush="#353A46" BorderThickness="1"
                             CornerRadius="11" Padding="8,5">
                         <Grid x:Name="PreviewStage" Height="30" Background="Transparent" SizeChanged="PreviewSizeChanged">
                             <skia:SKXamlCanvas x:Name="PreviewCanvas" IsHitTestVisible="False" PaintSurface="PaintPreview" />
-                            <Grid x:Name="PlaySurface" Background="Transparent" Visibility="Collapsed"
+                            <Grid x:Name="PlaySurface" Background="Transparent"
                                   PointerPressed="PreviewPointerPressed" PointerMoved="PreviewPointerMoved"
                                   PointerReleased="PreviewPointerReleased" PointerCanceled="PreviewPointerCanceled"
                                   PointerCaptureLost="PreviewPointerCanceled" />
                             <Canvas x:Name="MediaTargets" Visibility="Collapsed" />
-                            <Canvas x:Name="SlotTargets" />
+                            <Canvas x:Name="SlotTargets" Visibility="Collapsed" />
                         </Grid>
                     </Border>
 
