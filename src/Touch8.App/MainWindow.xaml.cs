@@ -21,9 +21,11 @@ public sealed partial class MainWindow : Window
 {
     private static readonly TimeSpan FrameInterval = TimeSpan.FromMilliseconds(15);
     private static readonly TimeSpan MediaTapFeedbackDuration = TimeSpan.FromMilliseconds(120);
+    private const float PlaybackTapSlop = 10;
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly BarRenderer renderer = new();
     private readonly BackgroundAnimation backgroundAnimation = new();
+    private readonly PlaybackProgressAnimation progressAnimation = new();
     private readonly VolumeGesture volumeGesture = new();
     private readonly UISettings uiSettings = new();
     private readonly Dictionary<BarSlot, Button> targets = [];
@@ -50,6 +52,10 @@ public sealed partial class MainWindow : Window
     private float pointerX;
     private float pointerY;
     private float? pointerPressure;
+    private BarSlot? progressSlot;
+    private PlaybackSnapshot? progressSong;
+    private PlaybackContact? progressContact;
+    private PlaybackSeek? pendingSeek;
 
     public MainWindow()
     {
@@ -89,6 +95,7 @@ public sealed partial class MainWindow : Window
         {
             touchBar.Show(frame);
             SetHardwareAnimation(displayConnected && (frame.BackgroundFade is not null ||
+                frame.PlaybackProgress is { Animating: true } ||
                 (HasLyrics && (lyrics.HasMovingLyrics || frame.Lyrics.Previous is not null))));
         }
     }
@@ -99,9 +106,9 @@ public sealed partial class MainWindow : Window
         if (!physicalTouchActive && elapsed >= physicalMediaHighlightUntil)
             physicalMediaCommand = null;
 
-        if (activePointer is not null || physicalTouchActive)
+        if ((activePointer is not null || physicalTouchActive) && progressContact is null)
             ApplyVolume(volumeGesture.Move(pointerX, pointerY, pointerPressure, elapsed));
-        else if (elapsed >= nextVolumePoll)
+        else if (activePointer is null && !physicalTouchActive && elapsed >= nextVolumePoll)
         {
             ReadVolume();
             nextVolumePoll = elapsed + TimeSpan.FromMilliseconds(400);
@@ -114,13 +121,15 @@ public sealed partial class MainWindow : Window
         var backgroundFade = backgroundAnimation.Update(background, nowPlaying, elapsed, !animate);
         var frame = new BarFrame(layout, minute, volume.Level, volume.Muted, volumeGesture.Panel,
             lyrics.Frame(elapsed, !animate), Editing, nowPlaying, lyrics.MediaControls,
-            volumeGesture.PressedSlot, physicalMediaCommand, background, backgroundFade);
+            volumeGesture.PressedSlot, physicalMediaCommand, background, backgroundFade,
+            progressAnimation.Update(PlaybackProgress(), elapsed, animate));
         if (lastFrame != frame)
         {
             if (lastFrame is not { } previous || previous.Layout != frame.Layout ||
                 previous.MediaControls != frame.MediaControls || previous.Editing != frame.Editing ||
-                previous.VolumePanel?.Slot != frame.VolumePanel?.Slot)
-                UpdateMediaTargets(frame.MediaControls, frame.VolumePanel);
+                previous.VolumePanel?.Slot != frame.VolumePanel?.Slot ||
+                previous.PlaybackProgress?.Expansion != frame.PlaybackProgress?.Expansion)
+                UpdateMediaTargets(frame.MediaControls, frame.VolumePanel, frame.PlaybackProgress?.Expansion ?? 0);
 
             lastFrame = frame;
             SetPreviewAnimating(frame.BackgroundFade is not null || (frame.Lyrics.Previous is not null && HasLyrics));
@@ -222,7 +231,7 @@ public sealed partial class MainWindow : Window
 
         UpdateSlotLabels();
         ArrangeSlotTargets();
-        UpdateMediaTargets(lyrics.MediaControls, volumeGesture.Panel);
+        UpdateMediaTargets(lyrics.MediaControls, volumeGesture.Panel, lastFrame?.PlaybackProgress?.Expansion ?? 0);
     }
 
     private void PreviewSizeChanged(object sender, SizeChangedEventArgs args)
@@ -232,7 +241,7 @@ public sealed partial class MainWindow : Window
             PreviewStage.Height = height;
 
         ArrangeSlotTargets();
-        UpdateMediaTargets(lyrics.MediaControls, volumeGesture.Panel);
+        UpdateMediaTargets(lyrics.MediaControls, volumeGesture.Panel, lastFrame?.PlaybackProgress?.Expansion ?? 0);
     }
 
     private void ArrangeSlotTargets()
@@ -246,7 +255,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void UpdateMediaTargets(MediaControlsState controls, VolumePanel? volumePanel)
+    private void UpdateMediaTargets(MediaControlsState controls, VolumePanel? volumePanel, float playbackExpansion)
     {
         var slot = BarLayout.Slots.FirstOrDefault(slot => layout[slot] == BarComponent.MediaControls);
         if (Editing || layout[slot] != BarComponent.MediaControls)
@@ -256,7 +265,7 @@ public sealed partial class MainWindow : Window
         }
 
         MediaTargets.Visibility = Visibility.Visible;
-        var group = BarGeometry.Bounds(layout, slot);
+        var group = BarGeometry.MediaControlsBounds(layout, slot, playbackExpansion);
         SKRect? slider = volumePanel is { } panel ? BarGeometry.SliderBounds(layout, panel.Slot) : null;
         var scaleX = PreviewStage.ActualWidth / BarGeometry.Width;
         var scaleY = PreviewStage.ActualHeight / BarGeometry.Height;
@@ -274,8 +283,11 @@ public sealed partial class MainWindow : Window
                 MediaCommand.Next => "下一首",
                 _ => throw new ArgumentOutOfRangeException(nameof(command))
             };
-            AutomationProperties.SetName(button, label);
-            ToolTipService.SetToolTip(button, label);
+            if (AutomationProperties.GetName(button) != label)
+            {
+                AutomationProperties.SetName(button, label);
+                ToolTipService.SetToolTip(button, label);
+            }
         }
     }
 
@@ -337,6 +349,8 @@ public sealed partial class MainWindow : Window
     {
         layout = next;
         CancelHardwareTouch();
+        progressContact = null;
+        ClosePlaybackProgress(immediate: true);
         volumeGesture.Cancel();
         UpdateSlotLabels();
         ArrangeSlotTargets();
@@ -376,12 +390,16 @@ public sealed partial class MainWindow : Window
     private void EditModeClicked(object sender, RoutedEventArgs args)
     {
         if (!physicalTouchActive)
+        {
             volumeGesture.Cancel();
+            progressContact = null;
+            ClosePlaybackProgress(immediate: true);
+        }
         SlotTargets.Visibility = Editing ? Visibility.Visible : Visibility.Collapsed;
         PlaySurface.Visibility = Editing ? Visibility.Collapsed : Visibility.Visible;
         ModeHelp.Text = Editing
             ? "点击预览中的位置，添加、移动或移除组件。"
-            : "点按媒体键控制播放，按住音量键再左右拖动。";
+            : "点按封面或歌曲信息调节进度，按住音量键再左右拖动。";
         Tick();
     }
 
@@ -396,7 +414,7 @@ public sealed partial class MainWindow : Window
         if (PlaySurface.CapturePointer(args.Pointer))
         {
             activePointer = args.Pointer;
-            PressVolume();
+            PressPlaybackSurface();
             Tick();
             args.Handled = true;
         }
@@ -418,7 +436,7 @@ public sealed partial class MainWindow : Window
             return;
 
         UpdatePointer(args.GetCurrentPoint(PlaySurface));
-        ReleaseVolume();
+        ReleasePlaybackSurface();
         activePointer = null;
         PlaySurface.ReleasePointerCapture(args.Pointer);
         Tick();
@@ -431,6 +449,7 @@ public sealed partial class MainWindow : Window
             return;
 
         activePointer = null;
+        progressContact = null;
         volumeGesture.Cancel();
         Tick();
     }
@@ -443,18 +462,120 @@ public sealed partial class MainWindow : Window
             ? point.Properties.Pressure : null;
     }
 
-    private void PressVolume()
+    private void PressPlaybackSurface()
     {
         var slot = BarGeometry.HitTest(layout, pointerX, pointerY);
+        bool onVolumePanel = volumeGesture.Panel is { } panel &&
+            BarGeometry.SliderBounds(layout, panel.Slot).Contains(pointerX, pointerY);
+        if (!onVolumePanel && PressPlaybackProgress(slot))
+            return;
+
         BarSlot? volumeSlot = slot is { } hit && layout[hit] == BarComponent.Volume ? hit : null;
         ApplyVolume(volumeGesture.Press(layout, volumeSlot, pointerX, pointerY, pointerPressure, volume.Level,
             clock.Elapsed));
     }
 
-    private void ReleaseVolume()
+    private bool PressPlaybackProgress(BarSlot? hit)
     {
-        ApplyVolume(volumeGesture.Move(pointerX, pointerY, pointerPressure, clock.Elapsed));
+        var current = lyrics.CurrentPlayback;
+        if (progressSlot is { } open && current is not null && progressSong?.IsSameTrack(current) == true)
+        {
+            var panel = BarGeometry.PlaybackProgressBounds(layout, open);
+            if (panel.Contains(pointerX, pointerY))
+            {
+                var reveal = BarGeometry.PlaybackProgressReveal(panel, lastFrame?.PlaybackProgress?.Expansion ?? 0);
+                if (current.CanSeek && reveal.Contains(pointerX, pointerY))
+                    progressContact = new(current, open, pointerX, pointerY, BarGeometry.PlaybackProgressTrack(panel));
+                return true;
+            }
+        }
+
+        if (hit is { } slot && layout[slot] == BarComponent.NowPlaying && current is not null)
+        {
+            volumeGesture.Cancel();
+            progressContact = new(current, slot, pointerX, pointerY, null);
+            return true;
+        }
+
+        ClosePlaybackProgress();
+        return false;
+    }
+
+    private void ReleasePlaybackSurface()
+    {
+        if (progressContact is { } contact)
+        {
+            progressContact = null;
+            if (lyrics.CurrentPlayback is not { } current || !contact.Song.IsSameTrack(current))
+                return;
+
+            if (contact.Track is { } track)
+            {
+                if (progressSlot == contact.Slot && current.CanSeek)
+                    _ = SeekPlaybackAsync(current, PositionOnTrack(track, current));
+            }
+            else if (Math.Abs(pointerX - contact.X) <= PlaybackTapSlop && Math.Abs(pointerY - contact.Y) <= PlaybackTapSlop)
+            {
+                if (progressSlot == contact.Slot)
+                    ClosePlaybackProgress();
+                else
+                {
+                    progressSlot = contact.Slot;
+                    progressSong = contact.Song;
+                }
+            }
+
+            return;
+        }
+
+        var elapsed = clock.Elapsed;
+        ApplyVolume(volumeGesture.Move(pointerX, pointerY, pointerPressure, elapsed));
         volumeGesture.Release(pointerX, pointerY);
+    }
+
+    private PlaybackProgressFrame? PlaybackProgress()
+    {
+        if (progressSlot is not { } slot)
+            return null;
+
+        if (lyrics.CurrentPlayback is not { } current || progressSong?.IsSameTrack(current) != true)
+        {
+            ClosePlaybackProgress();
+            return null;
+        }
+
+        var track = current.CanSeek ? progressContact?.Track : null;
+        var duration = current.Track.Duration;
+        var position = track is { } dragging ? PositionOnTrack(dragging, current)
+            : pendingSeek?.Position ?? lyrics.Position;
+        return new(slot, position, duration, current.CanSeek, track is not null ? pointerX : null);
+    }
+
+    private TimeSpan PositionOnTrack(SKRect track, PlaybackSnapshot song) =>
+        song.ClampSeekPosition(song.Track.Duration * Math.Clamp((pointerX - track.Left) / track.Width, 0, 1));
+
+    private async Task SeekPlaybackAsync(PlaybackSnapshot song, TimeSpan position)
+    {
+        var seek = new PlaybackSeek(position);
+        pendingSeek = seek;
+        try
+        {
+            await lyrics.SeekAsync(song, position);
+        }
+        finally
+        {
+            if (ReferenceEquals(pendingSeek, seek))
+                pendingSeek = null;
+        }
+    }
+
+    private void ClosePlaybackProgress(bool immediate = false)
+    {
+        progressSlot = null;
+        progressSong = null;
+        pendingSeek = null;
+        if (immediate)
+            progressAnimation.Reset();
     }
 
     private void UpdateHardwareStatus(TextBlock target, string label, bool connected, string text)
@@ -478,6 +599,7 @@ public sealed partial class MainWindow : Window
             return;
 
         physicalTouchActive = false;
+        progressContact = null;
         volumeGesture.Cancel();
     }
 
@@ -500,7 +622,7 @@ public sealed partial class MainWindow : Window
                 physicalTouchActive = true;
                 physicalMediaCommand = mediaKey;
                 if (physicalMediaCommand is null)
-                    PressVolume();
+                    PressPlaybackSurface();
                 break;
             case TouchBarTouchPhase.Moved:
                 if (physicalMediaCommand != mediaKey)
@@ -515,7 +637,7 @@ public sealed partial class MainWindow : Window
                 else
                 {
                     physicalMediaCommand = null;
-                    ReleaseVolume();
+                    ReleasePlaybackSurface();
                 }
 
                 physicalTouchActive = false;
@@ -529,10 +651,11 @@ public sealed partial class MainWindow : Window
 
     private MediaCommand? HardwareMediaKey(float x, float y)
     {
-        if (BarGeometry.HitTest(layout, x, y) is not { } slot || layout[slot] != BarComponent.MediaControls)
+        var slot = BarLayout.Slots.FirstOrDefault(slot => layout[slot] == BarComponent.MediaControls);
+        if (layout[slot] != BarComponent.MediaControls)
             return null;
 
-        var group = BarGeometry.Bounds(layout, slot);
+        var group = BarGeometry.MediaControlsBounds(layout, slot, lastFrame?.PlaybackProgress?.Expansion ?? 0);
         SKRect? slider = volumeGesture.Panel is { } panel ? BarGeometry.SliderBounds(layout, panel.Slot) : null;
         foreach (var command in mediaTargets.Keys)
         {
@@ -607,4 +730,7 @@ public sealed partial class MainWindow : Window
         BarComponent.MediaControls => "媒体控制",
         _ => throw new ArgumentOutOfRangeException(nameof(component))
     };
+
+    private sealed record PlaybackContact(PlaybackSnapshot Song, BarSlot Slot, float X, float Y, SKRect? Track);
+    private sealed record PlaybackSeek(TimeSpan Position);
 }

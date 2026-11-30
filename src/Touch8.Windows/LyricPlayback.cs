@@ -29,15 +29,27 @@ public sealed class LyricPlayback : IDisposable
 
     public Task SendMediaCommandAsync(MediaCommand command) => playback.SendCommandAsync(command, lifetime.Token);
 
+    public PlaybackSnapshot? CurrentPlayback => timeline.Snapshot;
+    public TimeSpan Position => timeline.PositionAt(Stopwatch.GetTimestamp());
+
+    public async Task SeekAsync(PlaybackSnapshot expected, TimeSpan position)
+    {
+        if (timeline.Snapshot is not { } source || !expected.IsSameTrack(source))
+            return;
+
+        if (await playback.SeekAsync(source, position, lifetime.Token) is { } accepted &&
+            !lifetime.IsCancellationRequested)
+            timeline.ApplySeek(source, accepted, Stopwatch.GetTimestamp());
+    }
+
     public NowPlayingFrame? NowPlaying => timeline.Snapshot is { } current
         ? new(current.Track.Title, current.Track.Artist, current.Artwork, current.Palette)
         : null;
 
     public LyricFrame Frame(TimeSpan elapsed, bool reduceMotion)
     {
-        var position = timeline.PositionAt(Stopwatch.GetTimestamp());
         string? message = timeline.Snapshot is not null && onlineDocument is null ? detail : null;
-        return animation.Update(onlineDocument, position, elapsed, message, reduceMotion);
+        return animation.Update(onlineDocument, Position, elapsed, message, reduceMotion);
     }
 
     public async Task PollAsync()

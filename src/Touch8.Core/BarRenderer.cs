@@ -16,7 +16,8 @@ public enum BarBackground
 public readonly record struct BarFrame(BarLayout Layout, DateTimeOffset Clock, float Volume, bool Muted,
     VolumePanel? VolumePanel, LyricFrame Lyrics, bool Editing = false, NowPlayingFrame? NowPlaying = null,
     MediaControlsState MediaControls = default, BarSlot? PressedVolumeSlot = null, MediaCommand? PressedMediaKey = null,
-    BarBackground Background = BarBackground.None, BackgroundFade? BackgroundFade = null);
+    BarBackground Background = BarBackground.None, BackgroundFade? BackgroundFade = null,
+    PlaybackProgressFrame? PlaybackProgress = null);
 
 public sealed class BarRenderer : IDisposable
 {
@@ -28,6 +29,7 @@ public sealed class BarRenderer : IDisposable
     private static readonly SKColor White = new(0xfff2f3f7);
     private static readonly SKColor Secondary = new(0xff818894);
     private static readonly SKColor Accent = new(0xffb6edff);
+    private static readonly SKColor ProgressRail = new(0xff303a47);
     private static readonly SKRect BarBounds = new(0, 0, BarGeometry.Width, BarGeometry.Height);
     private static readonly SKSamplingOptions LinearSampling = new(SKFilterMode.Linear);
     private static readonly MediaCommand[] MediaKeys = Enum.GetValues<MediaCommand>();
@@ -52,13 +54,19 @@ public sealed class BarRenderer : IDisposable
         canvas.Scale(target.Width / BarGeometry.Width, target.Height / BarGeometry.Height);
         UpdateArtwork(frame.NowPlaying?.Artwork ?? default);
         float backgroundTranslucency = DrawBackground(canvas, frame);
+        var progress = frame.Editing ? null : frame.PlaybackProgress;
+        float expansion = progress?.Expansion ?? 0;
+        var layout = frame.Layout;
+        var progressBounds = progress is { } playback ? BarGeometry.PlaybackProgressBounds(layout, playback.Slot)
+            : SKRect.Empty;
+        var reveal = BarGeometry.PlaybackProgressReveal(progressBounds, expansion);
 
         foreach (var slot in BarLayout.Slots)
         {
-            var bounds = BarGeometry.Bounds(frame.Layout, slot, frame.Editing);
+            var bounds = BarGeometry.Bounds(layout, slot, frame.Editing);
             float keyTranslucency = slot is BarSlot.Media or BarSlot.Controls or BarSlot.Right
                 ? backgroundTranslucency : 0;
-            switch (frame.Layout[slot])
+            switch (layout[slot])
             {
                 case BarComponent.Volume:
                     DrawKeyBackground(canvas, bounds, !frame.Editing && frame.PressedVolumeSlot == slot, keyTranslucency);
@@ -70,24 +78,56 @@ public sealed class BarRenderer : IDisposable
                         bounds.MidX, bounds.MidY, 13, White);
                     break;
                 case BarComponent.NowPlaying:
-                    DrawNowPlaying(canvas, bounds, frame.NowPlaying);
+                    using (var metadataLayer = new SKAutoCanvasRestore(canvas))
+                    {
+                        bool covered = progress?.Slot == slot;
+                        if (covered && expansion > 0)
+                            canvas.ClipRect(reveal, SKClipOperation.Difference);
+                        DrawNowPlaying(canvas, bounds, frame.NowPlaying, covered ? 1 - expansion : 1);
+                    }
                     break;
                 case BarComponent.MediaControls:
-                    DrawMediaControls(canvas, bounds, frame.MediaControls, frame.Editing ? null : frame.PressedMediaKey,
-                        keyTranslucency);
                     break;
                 case BarComponent.Lyrics:
-                    DrawLyrics(canvas, bounds, frame.Lyrics, frame.NowPlaying?.Palette);
+                    float opacity = bounds.IntersectsWith(progressBounds) ? 1 - expansion : 1;
+                    if (opacity > 0)
+                    {
+                        using var lyricLayer = new SKAutoCanvasRestore(canvas);
+                        if (opacity < 1)
+                        {
+                            canvas.ClipRect(reveal, SKClipOperation.Difference);
+                            canvas.SaveLayer(bounds, Color(Fade(SKColors.White, opacity)));
+                        }
+                        DrawLyrics(canvas, bounds, frame.Lyrics, frame.NowPlaying?.Palette);
+                    }
                     break;
                 case BarComponent.Empty when frame.Editing:
                     Text(canvas, "+", bounds.MidX, bounds.MidY, 14, Secondary);
                     break;
             }
 
+            if (frame.Editing && layout[slot] != BarComponent.MediaControls)
+                Rounded(canvas, bounds, 5, new SKColor(0xff59616f), outline: true);
+        }
+
+        foreach (var slot in BarLayout.Slots)
+        {
+            if (layout[slot] != BarComponent.MediaControls)
+                continue;
+
+            var bounds = BarGeometry.MediaControlsBounds(layout, slot, expansion);
+            float translucency = slot is BarSlot.Media or BarSlot.Controls or BarSlot.Right
+                ? backgroundTranslucency : 0;
+            if (bounds.Left != BarGeometry.Bounds(layout, slot, frame.Editing).Left)
+                translucency = backgroundTranslucency * expansion;
+            DrawMediaControls(canvas, bounds, frame.MediaControls, frame.Editing ? null : frame.PressedMediaKey,
+                translucency);
             if (frame.Editing)
                 Rounded(canvas, bounds, 5, new SKColor(0xff59616f), outline: true);
         }
 
+        if (progress is { Expansion: > 0 } open)
+            DrawPlaybackProgress(canvas, progressBounds, reveal, open, backgroundTranslucency);
         if (!frame.Editing && frame.VolumePanel is { } panel)
             DrawSlider(canvas, BarGeometry.SliderBounds(frame.Layout, panel.Slot), frame.Volume, frame.Muted,
                 panel.Dragging);
@@ -241,7 +281,7 @@ public sealed class BarRenderer : IDisposable
         return new(centerX - halfWidth, centerY - halfHeight, centerX + halfWidth, centerY + halfHeight);
     }
 
-    private void DrawNowPlaying(SKCanvas canvas, SKRect bounds, NowPlayingFrame? frame)
+    private void DrawNowPlaying(SKCanvas canvas, SKRect bounds, NowPlayingFrame? frame, float metadataOpacity)
     {
         var cover = new SKRect(bounds.Left + 2, bounds.Top + 1, bounds.Left + 26, bounds.Bottom - 1);
         if (artwork is { } image)
@@ -257,18 +297,80 @@ public sealed class BarRenderer : IDisposable
             Text(canvas, "♪", cover.MidX, cover.MidY, 13, Secondary);
         }
 
+        if (metadataOpacity <= 0)
+            return;
+
         float left = cover.Right + 7;
         float width = bounds.Right - left - 4;
         if (frame is not { } track)
         {
-            DrawMetadataLine(canvas, "等待播放", left, bounds.MidY, width, 12, Secondary);
+            DrawMetadataLine(canvas, "等待播放", left, bounds.MidY, width, 12, Fade(Secondary, metadataOpacity));
             return;
         }
 
         bool hasArtist = !string.IsNullOrWhiteSpace(track.Artist);
-        DrawMetadataLine(canvas, track.Title, left, bounds.MidY - (hasArtist ? 6.5f : 0), width, 12.5f, White);
+        DrawMetadataLine(canvas, track.Title, left, bounds.MidY - (hasArtist ? 6.5f : 0), width, 12.5f,
+            Fade(White, metadataOpacity));
         if (hasArtist)
-            DrawMetadataLine(canvas, track.Artist, left, bounds.MidY + 7.5f, width, 9.5f, Secondary);
+            DrawMetadataLine(canvas, track.Artist, left, bounds.MidY + 7.5f, width, 9.5f,
+                Fade(Secondary, metadataOpacity));
+    }
+
+    private void DrawPlaybackProgress(SKCanvas canvas, SKRect panel, SKRect reveal,
+        PlaybackProgressFrame progress, float translucency)
+    {
+        var track = BarGeometry.PlaybackProgressTrack(panel);
+        var rail = new SKRect(reveal.Left, track.Top, reveal.Right, track.Bottom);
+        var railColor = InterpolateColor(ProgressRail, TranslucentButton, translucency);
+        float fraction = progress.Duration > TimeSpan.Zero
+            ? (float)Math.Clamp(progress.Position / progress.Duration, 0, 1) : 0;
+        float thumb = track.Left + track.Width * fraction;
+        float thumbHalfWidth = 2.5f + 8.5f * progress.PressAmount;
+        using (var restore = new SKAutoCanvasRestore(canvas))
+        {
+            using var outline = new SKRoundRect(rail, 5, 5);
+            canvas.ClipRoundRect(outline, antialias: true);
+            canvas.DrawColor(railColor, SKBlendMode.SrcOver);
+            if (progress.Duration <= TimeSpan.Zero)
+            {
+                Text(canvas, "进度不可用", panel.MidX, panel.MidY, 11, White);
+                return;
+            }
+
+            if (fraction > 0)
+            {
+                using var played = new SKAutoCanvasRestore(canvas);
+                canvas.ClipRect(new(rail.Left, rail.Top, thumb, rail.Bottom));
+                var tint = progress.CanSeek ? Accent : Secondary;
+                canvas.DrawColor(Fade(tint, 0.42f - 0.15f * translucency), SKBlendMode.SrcOver);
+            }
+
+            using var ticks = new SKPath();
+            for (float tick = rail.Left + 6; tick < rail.Right - 5; tick += 3.5f)
+            {
+                ticks.MoveTo(tick, rail.Top + 4);
+                ticks.LineTo(tick, rail.Bottom - 4);
+            }
+            Color(Background.WithAlpha(92), outline: true);
+            paint.StrokeWidth = 0.85f;
+            canvas.DrawPath(ticks, paint);
+
+            Rounded(canvas, new(thumb - thumbHalfWidth, track.Top, thumb + thumbHalfWidth, track.Bottom),
+                2.5f + 1.5f * progress.PressAmount, progress.CanSeek ? White : Secondary);
+        }
+
+        if (progress.PointerX is { } finger && progress.PressAmount > 0)
+        {
+            string minutesSeconds = progress.Position.ToString(@"mm\:ss", CultureInfo.InvariantCulture);
+            string label = progress.Position.TotalHours < 1 ? minutesSeconds
+                : $"{(int)progress.Position.TotalHours}:{minutesSeconds}";
+            SelectFont(label, 11);
+            var labelBounds = BarGeometry.PlaybackTimeLabelBounds(panel, textFont.MeasureText(label) + 14, thumb,
+                thumbHalfWidth, finger);
+            float opacity = progress.PressAmount * progress.Expansion;
+            Rounded(canvas, labelBounds, 5, Fade(Background.WithAlpha(230), opacity));
+            Text(canvas, label, labelBounds.MidX, labelBounds.MidY, 11, Fade(White, opacity));
+        }
     }
 
     private void DrawMetadataLine(SKCanvas canvas, string text, float x, float centerY, float width, float size,

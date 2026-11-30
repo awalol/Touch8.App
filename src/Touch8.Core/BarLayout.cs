@@ -154,4 +154,71 @@ public static class BarGeometry
     {
         return new(panel.Left + 30, panel.MidY - 2, panel.Right - 37, panel.MidY + 2);
     }
+
+    private static bool RelocatesMediaForProgress(BarLayout layout) => layout is
+    {
+        Left: BarComponent.NowPlaying, LeftSecondary: BarComponent.MediaControls,
+        Center: BarComponent.Lyrics or BarComponent.Empty, Media: BarComponent.Empty
+    };
+
+    public static SKRect MediaControlsBounds(BarLayout layout, BarSlot slot, float playbackExpansion)
+    {
+        var bounds = Bounds(layout, slot);
+        if (slot == BarSlot.LeftSecondary && playbackExpansion > 0 && RelocatesMediaForProgress(layout))
+        {
+            float destination = Bounds(layout, BarSlot.Media).Right - bounds.Width;
+            bounds.Offset((destination - bounds.Left) * playbackExpansion, 0);
+        }
+
+        return bounds;
+    }
+
+    public static SKRect PlaybackProgressBounds(BarLayout layout, BarSlot songSlot)
+    {
+        var song = Bounds(layout, songSlot);
+        float right = Width - Edge;
+        foreach (var slot in BarLayout.Slots)
+        {
+            if (layout[slot] == BarComponent.Empty || slot == songSlot ||
+                (slot == BarSlot.Center && layout[slot] == BarComponent.Lyrics))
+                continue;
+
+            var bounds = layout[slot] == BarComponent.MediaControls ? MediaControlsBounds(layout, slot, 1)
+                : Bounds(layout, slot);
+            if (bounds.Left >= song.Right)
+            {
+                right = bounds.Left - Gap;
+                break;
+            }
+        }
+
+        return new(song.Left + 32, song.Top, right, song.Bottom);
+    }
+
+    public static SKRect PlaybackProgressTrack(SKRect panel) =>
+        new(panel.Left + 13, panel.Top + 2, panel.Right - 13, panel.Bottom - 2);
+
+    public static SKRect PlaybackProgressReveal(SKRect panel, float expansion) =>
+        new(panel.Left, panel.Top, panel.Left + panel.Width * expansion, panel.Bottom);
+
+    public static SKRect PlaybackTimeLabelBounds(SKRect panel, float labelWidth, float thumb, float thumbHalfWidth,
+        float finger)
+    {
+        const float fingerClearance = 33;
+        const float thumbGap = 6;
+        finger = Math.Clamp(finger, 0, Width);
+        float right = finger + fingerClearance;
+        float left = finger - fingerClearance - labelWidth;
+        float thumbLeft = thumb - thumbHalfWidth - thumbGap;
+        float thumbRight = thumb + thumbHalfWidth + thumbGap;
+        if (right < thumbRight && right + labelWidth > thumbLeft)
+            right = thumbRight;
+        if (left + labelWidth > thumbLeft && left < thumbRight)
+            left = thumbLeft - labelWidth;
+
+        float start = right >= panel.Left && right + labelWidth <= panel.Right ? right
+            : left >= panel.Left && left + labelWidth <= panel.Right ? left
+            : right + labelWidth <= Width - Edge ? right : left;
+        return new(start, panel.Top + 3, start + labelWidth, panel.Bottom - 3);
+    }
 }

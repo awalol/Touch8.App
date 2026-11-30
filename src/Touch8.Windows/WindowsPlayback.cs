@@ -13,6 +13,17 @@ public sealed record Track(string Player, string Title, string Artist, string Al
 public sealed record PlaybackSnapshot(Track Track, TimeSpan Position, DateTimeOffset UpdatedAt, bool Playing,
     double Rate, ReadOnlyMemory<byte> Artwork = default, ArtworkPalette? Palette = null)
 {
+    internal GlobalSystemMediaTransportControlsSession? Session { get; init; }
+    internal (TimeSpan Minimum, TimeSpan Maximum)? SeekRange { get; init; }
+    public bool CanSeek => SeekRange is not null;
+
+    public bool IsSameTrack(PlaybackSnapshot? other) =>
+        other is not null && Track == other.Track && Equals(Session, other.Session);
+
+    public TimeSpan ClampSeekPosition(TimeSpan position) => SeekRange is { } range
+        ? TimeSpan.FromTicks(Math.Clamp(position.Ticks, range.Minimum.Ticks, range.Maximum.Ticks))
+        : position;
+
     public TimeSpan PositionAt(DateTimeOffset now)
     {
         var elapsed = Playing ? (now - UpdatedAt).TotalSeconds * Rate : 0;
@@ -32,6 +43,7 @@ public sealed class WindowsPlayback
     private ReadOnlyMemory<byte> artwork;
     private ArtworkPalette? artworkPalette;
     private DateTimeOffset retryArtworkAt;
+    private int seekVersion;
 
     public MediaControlsState MediaControls { get; private set; }
 
@@ -57,13 +69,7 @@ public sealed class WindowsPlayback
         if (updated == default || updated > now || (duration <= TimeSpan.Zero && now - updated > TimeSpan.FromMinutes(1)))
             updated = now;
 
-        var player = session.SourceAppUserModelId;
-        bool isNetease = NeteaseLyrics.IsPlayer(player);
-        var track = new Track(player, media.Title, media.Artist ?? string.Empty,
-            media.AlbumTitle ?? string.Empty, duration)
-        {
-            NeteaseSongId = isNetease && media.Genres is { } genres ? NeteaseLyrics.ReadSongId(genres) : null
-        };
+        var track = ReadTrack(session, media, duration);
         var identity = (track.Player, track.Title, track.Artist, track.Album, track.NeteaseSongId);
         if (artworkTrack != identity)
         {
@@ -84,9 +90,66 @@ public sealed class WindowsPlayback
             }
         }
 
-        var rate = isNetease && duration <= TimeSpan.Zero ? 0 : playback?.PlaybackRate ?? 1;
+        var rate = NeteaseLyrics.IsPlayer(track.Player) && duration <= TimeSpan.Zero ? 0 : playback?.PlaybackRate ?? 1;
         return new(track, timeline.Position - timeline.StartTime, updated, IsPlaying(playback), rate, artwork,
-            artworkPalette);
+            artworkPalette)
+        {
+            Session = session,
+            SeekRange = playback?.Controls.IsPlaybackPositionEnabled == true ? GetSeekRange(timeline) : null
+        };
+    }
+
+    public async Task<TimeSpan?> SeekAsync(PlaybackSnapshot expected, TimeSpan position, CancellationToken cancellationToken)
+    {
+        int version = ++seekVersion;
+        try
+        {
+            var session = manager?.GetCurrentSession();
+            if (!expected.CanSeek || session is null || !Equals(session, expected.Session))
+                return null;
+
+            var media = await session.TryGetMediaPropertiesAsync().AsTask(cancellationToken);
+            if (version != seekVersion || media is null || !Equals(manager?.GetCurrentSession(), session) ||
+                session.GetPlaybackInfo()?.Controls.IsPlaybackPositionEnabled != true)
+                return null;
+
+            var timeline = session.GetTimelineProperties();
+            if (GetSeekRange(timeline) is not { } range ||
+                ReadTrack(session, media, timeline.EndTime - timeline.StartTime) != expected.Track)
+                return null;
+
+            var relative = Math.Clamp(position.Ticks, range.Minimum.Ticks, range.Maximum.Ticks);
+            var accepted = await session.TryChangePlaybackPositionAsync(timeline.StartTime.Ticks + relative)
+                .AsTask(cancellationToken);
+            return accepted && version == seekVersion ? TimeSpan.FromTicks(relative) : null;
+        }
+        catch (Exception exception) when (exception is COMException or UnauthorizedAccessException
+                                          || exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    private static (TimeSpan Minimum, TimeSpan Maximum)? GetSeekRange(
+        GlobalSystemMediaTransportControlsSessionTimelineProperties timeline)
+    {
+        var start = timeline.StartTime;
+        long minimum = Math.Max(start.Ticks, timeline.MinSeekTime.Ticks);
+        long maximum = Math.Min(timeline.EndTime.Ticks, timeline.MaxSeekTime.Ticks);
+        return minimum < maximum
+            ? (TimeSpan.FromTicks(minimum - start.Ticks), TimeSpan.FromTicks(maximum - start.Ticks))
+            : null;
+    }
+
+    private static Track ReadTrack(GlobalSystemMediaTransportControlsSession session,
+        GlobalSystemMediaTransportControlsSessionMediaProperties media, TimeSpan duration)
+    {
+        var player = session.SourceAppUserModelId;
+        return new(player, media.Title, media.Artist ?? string.Empty, media.AlbumTitle ?? string.Empty, duration)
+        {
+            NeteaseSongId = NeteaseLyrics.IsPlayer(player) && media.Genres is { } genres
+                ? NeteaseLyrics.ReadSongId(genres) : null
+        };
     }
 
     public async Task SendCommandAsync(MediaCommand command, CancellationToken cancellationToken)

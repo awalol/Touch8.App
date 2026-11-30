@@ -27,7 +27,7 @@
                                       AutomationProperties.Name="编辑布局" Click="EditModeClicked" Content="编辑布局" />
                     </Grid>
                     <TextBlock x:Name="ModeHelp" Foreground="{StaticResource SecondaryBrush}" TextWrapping="Wrap"
-                               Text="点按媒体键控制播放，按住音量键再左右拖动。" />
+                               Text="点按封面或歌曲信息调节进度，按住音量键再左右拖动。" />
 
                     <Border Background="#07080A" BorderBrush="#353A46" BorderThickness="1"
                             CornerRadius="11" Padding="8,5">
