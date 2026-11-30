@@ -100,6 +100,7 @@ public sealed partial class MainWindow : Window
             touchBar.Show(frame);
             bool lyricSweep = lyrics.HasMovingLyrics && frame.Lyrics.Current is { HighlightWholeLine: false };
             SetHardwareAnimation(displayConnected && (frame.BackgroundFade is not null ||
+                frame.VolumePanel is { Progress: < 1 } ||
                 frame.PlaybackProgress is { Animating: true } ||
                 (HasLyrics && (lyricSweep || frame.Lyrics.Previous is not null))));
         }
@@ -124,7 +125,7 @@ public sealed partial class MainWindow : Window
         bool animate = uiSettings.AnimationsEnabled;
         var nowPlaying = lyrics.NowPlaying;
         var backgroundFade = backgroundAnimation.Update(background, nowPlaying, elapsed, !animate);
-        var frame = new BarFrame(layout, minute, volume.Level, volume.Muted, volumeGesture.Panel,
+        var frame = new BarFrame(layout, minute, volume.Level, volume.Muted, volumeGesture.Frame(elapsed, animate),
             lyrics.Frame(elapsed, !animate), Editing, nowPlaying, lyrics.MediaControls,
             volumeGesture.PressedSlot, physicalMediaCommand, background, backgroundFade,
             progressAnimation.Update(PlaybackProgress(), elapsed, animate));
@@ -236,7 +237,7 @@ public sealed partial class MainWindow : Window
 
         UpdateSlotLabels();
         ArrangeSlotTargets();
-        UpdateMediaTargets(lyrics.MediaControls, volumeGesture.Panel, lastFrame?.PlaybackProgress?.Expansion ?? 0);
+        UpdateMediaTargets(lyrics.MediaControls, lastFrame?.VolumePanel, lastFrame?.PlaybackProgress?.Expansion ?? 0);
     }
 
     private void PreviewSizeChanged(object sender, SizeChangedEventArgs args)
@@ -246,7 +247,7 @@ public sealed partial class MainWindow : Window
             PreviewStage.Height = height;
 
         ArrangeSlotTargets();
-        UpdateMediaTargets(lyrics.MediaControls, volumeGesture.Panel, lastFrame?.PlaybackProgress?.Expansion ?? 0);
+        UpdateMediaTargets(lyrics.MediaControls, lastFrame?.VolumePanel, lastFrame?.PlaybackProgress?.Expansion ?? 0);
     }
 
     private void ArrangeSlotTargets()
@@ -356,7 +357,7 @@ public sealed partial class MainWindow : Window
         CancelHardwareTouch();
         progressContact = null;
         ClosePlaybackProgress(immediate: true);
-        volumeGesture.Cancel();
+        volumeGesture.Cancel(clock.Elapsed, animate: false);
         UpdateSlotLabels();
         ArrangeSlotTargets();
         SaveSettings("无法保存布局。");
@@ -472,7 +473,7 @@ public sealed partial class MainWindow : Window
     {
         if (!physicalTouchActive)
         {
-            volumeGesture.Cancel();
+            volumeGesture.Cancel(clock.Elapsed, animate: false);
             progressContact = null;
             ClosePlaybackProgress(immediate: true);
         }
@@ -531,7 +532,7 @@ public sealed partial class MainWindow : Window
 
         activePointer = null;
         progressContact = null;
-        volumeGesture.Cancel();
+        volumeGesture.Cancel(clock.Elapsed);
         Tick();
     }
 
@@ -578,7 +579,7 @@ public sealed partial class MainWindow : Window
 
         if (songSlot is { } selected && current is not null)
         {
-            volumeGesture.Cancel();
+            volumeGesture.Cancel(clock.Elapsed, animate: false);
             progressContact = new(current, selected, pointerX, pointerY, null);
             return true;
         }
@@ -616,7 +617,7 @@ public sealed partial class MainWindow : Window
 
         var elapsed = clock.Elapsed;
         ApplyVolume(volumeGesture.Move(pointerX, pointerY, pointerPressure, elapsed));
-        volumeGesture.Release(pointerX, pointerY);
+        volumeGesture.Release(pointerX, pointerY, elapsed);
     }
 
     private PlaybackProgressFrame? PlaybackProgress()
@@ -686,7 +687,7 @@ public sealed partial class MainWindow : Window
 
         physicalTouchActive = false;
         progressContact = null;
-        volumeGesture.Cancel();
+        volumeGesture.Cancel(clock.Elapsed);
     }
 
     private void HandleHardwareTouch(TouchBarTouch touch)
@@ -742,7 +743,7 @@ public sealed partial class MainWindow : Window
             return null;
 
         var group = BarGeometry.MediaControlsBounds(layout, slot, lastFrame?.PlaybackProgress?.Expansion ?? 0);
-        SKRect? slider = volumeGesture.Panel is { } panel ? BarGeometry.SliderBounds(layout, panel.Slot) : null;
+        SKRect? slider = lastFrame?.VolumePanel is { } panel ? BarGeometry.SliderBounds(layout, panel.Slot) : null;
         foreach (var command in mediaTargets.Keys)
         {
             var key = BarGeometry.MediaKeyBounds(group, command);

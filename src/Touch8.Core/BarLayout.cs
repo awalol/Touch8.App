@@ -149,7 +149,8 @@ public static class BarGeometry
     {
         var anchor = Bounds(layout, slot);
         const float panelWidth = 218;
-        var left = Math.Clamp(anchor.MidX - panelWidth / 2, Edge, Width - Edge - panelWidth);
+        const float clearance = 24;
+        var left = anchor.MidX >= Width / 2 ? anchor.Left - clearance - panelWidth : anchor.Right + clearance;
         return new(left, anchor.Top, left + panelWidth, anchor.Bottom);
     }
 

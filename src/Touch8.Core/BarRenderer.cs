@@ -130,9 +130,8 @@ public sealed class BarRenderer : IDisposable
         if (progress is { Expansion: > 0 } open)
             DrawPlaybackProgress(canvas, progressBounds, reveal, open, frame.NowPlaying?.Palette,
                 backgroundTranslucency);
-        if (!frame.Editing && frame.VolumePanel is { } panel)
-            DrawSlider(canvas, BarGeometry.SliderBounds(frame.Layout, panel.Slot), frame.Volume, frame.Muted,
-                panel.Dragging);
+        if (!frame.Editing && frame.VolumePanel is { Progress: > 0 } panel)
+            DrawVolumePanel(canvas, frame, panel);
     }
 
     public (SKRect Song, SKRect Panel) PlaybackProgressBounds(BarLayout layout, BarSlot slot,
@@ -490,6 +489,27 @@ public sealed class BarRenderer : IDisposable
         using var restore = new SKAutoCanvasRestore(canvas);
         canvas.ClipRect(new SKRect(left - 2, bounds.Top, left + highlighted, bounds.Bottom), antialias: true);
         canvas.DrawText(lyric, left, baseline, SKTextAlign.Left, textFont, Color(Fade(highlight, opacity)));
+    }
+
+    private void DrawVolumePanel(SKCanvas canvas, BarFrame frame, VolumePanel panel)
+    {
+        var bounds = BarGeometry.SliderBounds(frame.Layout, panel.Slot);
+        using var restore = new SKAutoCanvasRestore(canvas);
+        if (panel.Progress < 1)
+        {
+            var anchor = BarGeometry.Bounds(frame.Layout, panel.Slot);
+            float hiddenWidth = bounds.Width * (1 - panel.Progress);
+            var reveal = bounds;
+            if (bounds.Right < anchor.Left)
+                reveal.Left += hiddenWidth;
+            else
+                reveal.Right -= hiddenWidth;
+
+            canvas.SaveLayer(bounds, Color(Fade(SKColors.White, panel.Progress)));
+            canvas.ClipRect(reveal, antialias: true);
+        }
+
+        DrawSlider(canvas, bounds, frame.Volume, frame.Muted, panel.Dragging);
     }
 
     private void DrawSlider(SKCanvas canvas, SKRect panel, float volume, bool muted, bool dragging)
