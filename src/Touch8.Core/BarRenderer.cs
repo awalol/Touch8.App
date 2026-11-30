@@ -127,7 +127,8 @@ public sealed class BarRenderer : IDisposable
         }
 
         if (progress is { Expansion: > 0 } open)
-            DrawPlaybackProgress(canvas, progressBounds, reveal, open, backgroundTranslucency);
+            DrawPlaybackProgress(canvas, progressBounds, reveal, open, frame.NowPlaying?.Palette,
+                backgroundTranslucency);
         if (!frame.Editing && frame.VolumePanel is { } panel)
             DrawSlider(canvas, BarGeometry.SliderBounds(frame.Layout, panel.Slot), frame.Volume, frame.Muted,
                 panel.Dragging);
@@ -317,11 +318,14 @@ public sealed class BarRenderer : IDisposable
     }
 
     private void DrawPlaybackProgress(SKCanvas canvas, SKRect panel, SKRect reveal,
-        PlaybackProgressFrame progress, float translucency)
+        PlaybackProgressFrame progress, ArtworkPalette? palette, float translucency)
     {
         var track = BarGeometry.PlaybackProgressTrack(panel);
         var rail = new SKRect(reveal.Left, track.Top, reveal.Right, track.Bottom);
         var railColor = InterpolateColor(ProgressRail, TranslucentButton, translucency);
+        if (palette is { } colors)
+            railColor = InterpolateColor(railColor, colors.Unplayed.WithAlpha(railColor.Alpha), 0.22f);
+
         float fraction = progress.Duration > TimeSpan.Zero
             ? (float)Math.Clamp(progress.Position / progress.Duration, 0, 1) : 0;
         float thumb = track.Left + track.Width * fraction;
@@ -341,8 +345,7 @@ public sealed class BarRenderer : IDisposable
             {
                 using var played = new SKAutoCanvasRestore(canvas);
                 canvas.ClipRect(new(rail.Left, rail.Top, thumb, rail.Bottom));
-                var tint = progress.CanSeek ? Accent : Secondary;
-                canvas.DrawColor(Fade(tint, 0.42f - 0.15f * translucency), SKBlendMode.SrcOver);
+                canvas.DrawColor(Fade(palette?.Highlight ?? Accent, 0.8f), SKBlendMode.SrcOver);
             }
 
             using var ticks = new SKPath();
