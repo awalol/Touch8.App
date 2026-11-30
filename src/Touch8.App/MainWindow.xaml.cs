@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
@@ -9,8 +10,8 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using SkiaSharp;
-using SkiaSharp.Views.Windows;
 using Touch8.Core;
 using Touch8.Windows;
 using Windows.UI.ViewManagement;
@@ -44,6 +45,9 @@ public sealed partial class MainWindow : Window
     private TimeSpan nextVolumePoll;
     private BarFrame? lastFrame;
     private BarFrame? previewFrame;
+    private XamlRoot? previewRoot;
+    private SKBitmap? previewBitmap;
+    private Stream? previewPixels;
     private bool previewAnimating;
     private Pointer? activePointer;
     private bool displayConnected;
@@ -206,11 +210,39 @@ public sealed partial class MainWindow : Window
 
     private void UpdatePreview(BarFrame frame)
     {
-        if (previewFrame == frame)
+        if (closed || previewRoot is null)
             return;
 
+        double scale = previewRoot.RasterizationScale;
+        int width = (int)Math.Round(PreviewStage.ActualWidth * scale);
+        int height = (int)Math.Round(PreviewStage.ActualHeight * scale);
+        if (width <= 0 || height <= 0)
+            return;
+
+        if (previewBitmap is not { } bitmap || bitmap.Width != width || bitmap.Height != height)
+        {
+            var image = new WriteableBitmap(width, height);
+            previewPixels?.Dispose();
+            previewBitmap?.Dispose();
+            previewPixels = image.PixelBuffer.AsStream();
+            previewBitmap = bitmap = new SKBitmap(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
+            PreviewImage.Source = image;
+        }
+        else if (previewFrame == frame)
+        {
+            return;
+        }
+
+        using (var canvas = new SKCanvas(bitmap))
+            renderer.Draw(canvas, new SKSizeI(width, height), frame);
+
+        if (previewPixels is { } pixels && PreviewImage.Source is WriteableBitmap source)
+        {
+            pixels.Position = 0;
+            pixels.Write(bitmap.GetPixelSpan());
+            source.Invalidate();
+        }
         previewFrame = frame;
-        PreviewCanvas.Invalidate();
     }
 
     private void CreateMediaTargets()
@@ -224,10 +256,21 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void PaintPreview(object? sender, SKPaintSurfaceEventArgs args)
+    private void PreviewLoaded(object sender, RoutedEventArgs args)
     {
-        if (!closed && previewFrame is { } frame)
-            renderer.Draw(args.Surface.Canvas, args.Info.Size, frame);
+        if (previewRoot is not null)
+            previewRoot.Changed -= PreviewRootChanged;
+        previewRoot = PreviewStage.XamlRoot;
+        previewRoot.Changed += PreviewRootChanged;
+        RefreshPreview();
+    }
+
+    private void PreviewRootChanged(XamlRoot sender, XamlRootChangedEventArgs args) => RefreshPreview();
+
+    private void RefreshPreview()
+    {
+        if ((previewFrame ?? lastFrame) is { } frame)
+            UpdatePreview(frame);
     }
 
     private void CreateSlotTargets()
@@ -253,6 +296,7 @@ public sealed partial class MainWindow : Window
 
         ArrangeSlotTargets();
         UpdateMediaTargets(lyrics.MediaControls, lastFrame?.VolumePanel, lastFrame?.PlaybackProgress?.Expansion ?? 0);
+        RefreshPreview();
     }
 
     private void ArrangeSlotTargets()
@@ -801,6 +845,10 @@ public sealed partial class MainWindow : Window
         timer.Stop();
         animationTimer?.Dispose();
         SetPreviewAnimating(false);
+        if (previewRoot is not null)
+            previewRoot.Changed -= PreviewRootChanged;
+        previewPixels?.Dispose();
+        previewBitmap?.Dispose();
         lyrics.Dispose();
         audio?.Dispose();
         renderer.Dispose();
