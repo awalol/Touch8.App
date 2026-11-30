@@ -23,6 +23,7 @@ public sealed partial class MainWindow : Window
     private static readonly TimeSpan MediaTapFeedbackDuration = TimeSpan.FromMilliseconds(120);
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly BarRenderer renderer = new();
+    private readonly BackgroundAnimation backgroundAnimation = new();
     private readonly VolumeGesture volumeGesture = new();
     private readonly UISettings uiSettings = new();
     private readonly Dictionary<BarSlot, Button> targets = [];
@@ -87,8 +88,8 @@ public sealed partial class MainWindow : Window
         if (lastFrame is { } frame)
         {
             touchBar.Show(frame);
-            SetHardwareAnimation(displayConnected && HasLyrics &&
-                (lyrics.HasMovingLyrics || frame.Lyrics.Previous is not null));
+            SetHardwareAnimation(displayConnected && (frame.BackgroundFade is not null ||
+                (HasLyrics && (lyrics.HasMovingLyrics || frame.Lyrics.Previous is not null))));
         }
     }
 
@@ -108,9 +109,12 @@ public sealed partial class MainWindow : Window
 
         var time = DateTimeOffset.Now;
         var minute = time.AddTicks(-(time.Ticks % TimeSpan.TicksPerMinute));
+        bool animate = uiSettings.AnimationsEnabled;
+        var nowPlaying = lyrics.NowPlaying;
+        var backgroundFade = backgroundAnimation.Update(background, nowPlaying, elapsed, !animate);
         var frame = new BarFrame(layout, minute, volume.Level, volume.Muted, volumeGesture.Panel,
-            lyrics.Frame(clock.Elapsed, !uiSettings.AnimationsEnabled), Editing, lyrics.NowPlaying, lyrics.MediaControls,
-            volumeGesture.PressedSlot, physicalMediaCommand, background);
+            lyrics.Frame(elapsed, !animate), Editing, nowPlaying, lyrics.MediaControls,
+            volumeGesture.PressedSlot, physicalMediaCommand, background, backgroundFade);
         if (lastFrame != frame)
         {
             if (lastFrame is not { } previous || previous.Layout != frame.Layout ||
@@ -119,7 +123,7 @@ public sealed partial class MainWindow : Window
                 UpdateMediaTargets(frame.MediaControls, frame.VolumePanel);
 
             lastFrame = frame;
-            SetPreviewAnimating(frame.Lyrics.Previous is not null && HasLyrics);
+            SetPreviewAnimating(frame.BackgroundFade is not null || (frame.Lyrics.Previous is not null && HasLyrics));
             if (!previewAnimating)
                 UpdatePreview(frame);
         }
@@ -173,8 +177,11 @@ public sealed partial class MainWindow : Window
         if (lastFrame is not { } frame)
             return;
 
-        var lyric = lyrics.Frame(clock.Elapsed, !uiSettings.AnimationsEnabled);
-        UpdatePreview(frame with { Lyrics = lyric });
+        var elapsed = clock.Elapsed;
+        bool reduceMotion = !uiSettings.AnimationsEnabled;
+        var lyric = lyrics.Frame(elapsed, reduceMotion);
+        var backgroundFade = reduceMotion ? null : backgroundAnimation.Frame(elapsed);
+        UpdatePreview(frame with { Lyrics = lyric, BackgroundFade = backgroundFade });
     }
 
     private void UpdatePreview(BarFrame frame)

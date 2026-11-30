@@ -16,7 +16,7 @@ public enum BarBackground
 public readonly record struct BarFrame(BarLayout Layout, DateTimeOffset Clock, float Volume, bool Muted,
     VolumePanel? VolumePanel, LyricFrame Lyrics, bool Editing = false, NowPlayingFrame? NowPlaying = null,
     MediaControlsState MediaControls = default, BarSlot? PressedVolumeSlot = null, MediaCommand? PressedMediaKey = null,
-    BarBackground Background = BarBackground.None);
+    BarBackground Background = BarBackground.None, BackgroundFade? BackgroundFade = null);
 
 public sealed class BarRenderer : IDisposable
 {
@@ -37,9 +37,11 @@ public sealed class BarRenderer : IDisposable
         SKFontStyleWeight.Medium, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright);
     private readonly Dictionary<int, SKTypeface> fallbackFonts = [];
     private readonly SKFont textFont = new() { Edging = SKFontEdging.Antialias, Subpixel = true };
+    private readonly Dictionary<ReadOnlyMemory<byte>, SKImage?> blurredArtwork = [];
     private ReadOnlyMemory<byte> artworkBytes;
     private SKImage? artwork;
-    private SKImage? blurredArtwork;
+    private ReadOnlyMemory<byte> backgroundCover;
+    private ReadOnlyMemory<byte> outgoingBackgroundCover;
 
     public void Draw(SKCanvas canvas, SKSizeI target, BarFrame frame)
     {
@@ -49,20 +51,20 @@ public sealed class BarRenderer : IDisposable
         using var restore = new SKAutoCanvasRestore(canvas);
         canvas.Scale(target.Width / BarGeometry.Width, target.Height / BarGeometry.Height);
         UpdateArtwork(frame.NowPlaying?.Artwork ?? default);
-        bool blurred = DrawBackground(canvas, frame);
+        float backgroundBlur = DrawBackground(canvas, frame);
 
         foreach (var slot in BarLayout.Slots)
         {
             var bounds = BarGeometry.Bounds(frame.Layout, slot, frame.Editing);
-            bool translucent = blurred && slot is BarSlot.Media or BarSlot.Controls or BarSlot.Right;
+            float keyBlur = slot is BarSlot.Media or BarSlot.Controls or BarSlot.Right ? backgroundBlur : 0;
             switch (frame.Layout[slot])
             {
                 case BarComponent.Volume:
-                    DrawKeyBackground(canvas, bounds, !frame.Editing && frame.PressedVolumeSlot == slot, translucent);
+                    DrawKeyBackground(canvas, bounds, !frame.Editing && frame.PressedVolumeSlot == slot, keyBlur);
                     Speaker(canvas, bounds.MidX, bounds.MidY, frame.Muted || frame.Volume == 0);
                     break;
                 case BarComponent.Clock:
-                    DrawKeyBackground(canvas, bounds, pressed: false, translucent);
+                    DrawKeyBackground(canvas, bounds, pressed: false, keyBlur);
                     Text(canvas, frame.Clock.ToString("HH:mm", CultureInfo.InvariantCulture),
                         bounds.MidX, bounds.MidY, 13, White);
                     break;
@@ -71,7 +73,7 @@ public sealed class BarRenderer : IDisposable
                     break;
                 case BarComponent.MediaControls:
                     DrawMediaControls(canvas, bounds, frame.MediaControls, frame.Editing ? null : frame.PressedMediaKey,
-                        translucent);
+                        keyBlur);
                     break;
                 case BarComponent.Lyrics:
                     DrawLyrics(canvas, bounds, frame.Lyrics, frame.NowPlaying?.Palette);
@@ -90,24 +92,23 @@ public sealed class BarRenderer : IDisposable
                 panel.Dragging);
     }
 
-    private void DrawKeyBackground(SKCanvas canvas, SKRect bounds, bool pressed, bool translucent)
+    private void DrawKeyBackground(SKCanvas canvas, SKRect bounds, bool pressed, float blur)
     {
-        var fill = translucent ? TranslucentButton : Button;
-        if (pressed)
-            fill = translucent ? TranslucentPressedButton : PressedButton;
-        Rounded(canvas, bounds, 6, fill);
+        var fill = pressed ? PressedButton : Button;
+        var translucent = pressed ? TranslucentPressedButton : TranslucentButton;
+        Rounded(canvas, bounds, 6, InterpolateColor(fill, translucent, blur));
         if (pressed)
             Rounded(canvas, bounds, 6, Accent, outline: true);
     }
 
     private void DrawMediaControls(SKCanvas canvas, SKRect bounds, MediaControlsState controls, MediaCommand? pressedKey,
-        bool translucent)
+        float keyBlur)
     {
         foreach (var command in MediaKeys)
         {
             var key = BarGeometry.MediaKeyBounds(bounds, command);
             bool enabled = controls.IsEnabled(command);
-            DrawKeyBackground(canvas, key, enabled && pressedKey == command, translucent);
+            DrawKeyBackground(canvas, key, enabled && pressedKey == command, keyBlur);
             using var restore = new SKAutoCanvasRestore(canvas);
             canvas.Translate(key.MidX, key.MidY);
             var color = enabled ? White : Secondary;
@@ -143,29 +144,76 @@ public sealed class BarRenderer : IDisposable
 
         artworkBytes = bytes;
         artwork?.Dispose();
-        artwork = null;
-        blurredArtwork?.Dispose();
-        blurredArtwork = null;
+        artwork = LoadArtwork(bytes);
+    }
+
+    private static SKImage? LoadArtwork(ReadOnlyMemory<byte> bytes)
+    {
         using var bitmap = ArtworkPalette.DecodeArtwork(bytes.Span);
-        if (bitmap is not null)
+        if (bitmap is null)
+            return null;
+
+        bitmap.SetImmutable();
+        return SKImage.FromBitmap(bitmap);
+    }
+
+    private float DrawBackground(SKCanvas canvas, BarFrame frame)
+    {
+        var fade = frame.BackgroundFade;
+        var current = fade?.Current ?? BackgroundArtwork.From(frame.Background, frame.NowPlaying);
+        var previous = fade?.Previous ?? default;
+        RetainBackgroundCovers(current.Cover, previous.Cover);
+        var currentImage = GetBlurredArtwork(current.Cover);
+        if (fade is not { Progress: < 1 } running)
         {
-            bitmap.SetImmutable();
-            artwork = SKImage.FromBitmap(bitmap);
+            canvas.Clear(current.Color ?? Background);
+            if (currentImage is not null)
+                canvas.DrawImage(currentImage, BarBounds, LinearSampling);
+
+            return currentImage is null ? 0 : 1;
+        }
+
+        var previousImage = GetBlurredArtwork(previous.Cover);
+        canvas.Clear(previous.Color ?? Background);
+        if (previousImage is not null)
+            canvas.DrawImage(previousImage, BarBounds, LinearSampling);
+
+        float progress = running.Progress;
+        if (currentImage is not null)
+            canvas.DrawImage(currentImage, BarBounds, LinearSampling, Color(Fade(SKColors.White, progress)));
+        else
+            canvas.DrawColor(Fade(current.Color ?? Background, progress), SKBlendMode.SrcOver);
+
+        return (previousImage is null ? 0 : 1 - progress) + (currentImage is null ? 0 : progress);
+    }
+
+    private void RetainBackgroundCovers(ReadOnlyMemory<byte> current, ReadOnlyMemory<byte> previous)
+    {
+        ReleaseUnused(backgroundCover);
+        ReleaseUnused(outgoingBackgroundCover);
+        backgroundCover = current;
+        outgoingBackgroundCover = previous;
+
+        void ReleaseUnused(ReadOnlyMemory<byte> cover)
+        {
+            if (!cover.Equals(current) && !cover.Equals(previous) && blurredArtwork.Remove(cover, out var image))
+                image?.Dispose();
         }
     }
 
-    private bool DrawBackground(SKCanvas canvas, BarFrame frame)
+    private SKImage? GetBlurredArtwork(ReadOnlyMemory<byte> cover)
     {
-        canvas.Clear(frame.Background == BarBackground.ArtworkColor
-            ? frame.NowPlaying?.Palette?.Background ?? Background
-            : Background);
+        if (cover.IsEmpty)
+            return null;
+        if (blurredArtwork.TryGetValue(cover, out var cached))
+            return cached;
 
-        if (frame.Background != BarBackground.BlurredArtwork || artwork is not { } image)
-            return false;
-
-        blurredArtwork ??= CreateBlurredArtwork(image);
-        canvas.DrawImage(blurredArtwork, BarBounds, LinearSampling);
-        return true;
+        bool isCurrentCover = artworkBytes.Equals(cover);
+        using var otherArtwork = isCurrentCover ? null : LoadArtwork(cover);
+        var source = isCurrentCover ? artwork : otherArtwork;
+        var blurred = source is null ? null : CreateBlurredArtwork(source);
+        blurredArtwork.Add(cover, blurred);
+        return blurred;
     }
 
     private static SKImage CreateBlurredArtwork(SKImage image)
@@ -381,9 +429,23 @@ public sealed class BarRenderer : IDisposable
 
     private static SKColor Fade(SKColor color, float opacity) => color.WithAlpha((byte)(opacity * color.Alpha));
 
+    private static SKColor InterpolateColor(SKColor from, SKColor to, float progress)
+    {
+        if (progress <= 0)
+            return from;
+        if (progress >= 1)
+            return to;
+
+        return new(Channel(from.Red, to.Red), Channel(from.Green, to.Green), Channel(from.Blue, to.Blue),
+            Channel(from.Alpha, to.Alpha));
+
+        byte Channel(byte start, byte end) => (byte)MathF.Round(start + (end - start) * progress);
+    }
+
     public void Dispose()
     {
-        blurredArtwork?.Dispose();
+        foreach (var image in blurredArtwork.Values)
+            image?.Dispose();
         artwork?.Dispose();
         textFont.Dispose();
         foreach (var font in fallbackFonts.Values.Distinct())
