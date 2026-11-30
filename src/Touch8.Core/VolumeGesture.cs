@@ -14,6 +14,7 @@ public sealed class VolumeGesture
 
     private Contact? contact;
     public VolumePanel? Panel { get; private set; }
+    public BarSlot? PressedSlot => Panel is null ? contact?.Slot : null;
 
     public float? Press(BarLayout layout, BarSlot? slot, float x, float y, float? pressure, float level, TimeSpan now)
     {

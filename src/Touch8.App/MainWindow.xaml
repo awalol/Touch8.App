@@ -32,12 +32,6 @@
                     <Border Background="#07080A" BorderBrush="#353A46" BorderThickness="1"
                             CornerRadius="11" Padding="8,5">
                         <Grid x:Name="PreviewStage" Height="30" Background="Transparent" SizeChanged="PreviewSizeChanged">
-                            <Grid.Resources>
-                                <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#24B6EDFF" />
-                                <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#3AB6EDFF" />
-                                <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#80B6EDFF" />
-                                <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#B6EDFF" />
-                            </Grid.Resources>
                             <skia:SKXamlCanvas x:Name="PreviewCanvas" IsHitTestVisible="False" PaintSurface="PaintPreview" />
                             <Grid x:Name="PlaySurface" Background="Transparent" Visibility="Collapsed"
                                   PointerPressed="PreviewPointerPressed" PointerMoved="PreviewPointerMoved"

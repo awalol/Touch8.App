@@ -20,6 +20,7 @@ namespace Touch8.App;
 public sealed partial class MainWindow : Window
 {
     private static readonly TimeSpan FrameInterval = TimeSpan.FromMilliseconds(15);
+    private static readonly TimeSpan MediaTapFeedbackDuration = TimeSpan.FromMilliseconds(120);
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly BarRenderer renderer = new();
     private readonly VolumeGesture volumeGesture = new();
@@ -43,6 +44,7 @@ public sealed partial class MainWindow : Window
     private bool displayConnected;
     private bool physicalTouchActive;
     private MediaCommand? physicalMediaCommand;
+    private TimeSpan physicalMediaHighlightUntil;
     private float pointerX;
     private float pointerY;
     private float? pointerPressure;
@@ -89,6 +91,9 @@ public sealed partial class MainWindow : Window
     private void Tick()
     {
         var elapsed = clock.Elapsed;
+        if (!physicalTouchActive && elapsed >= physicalMediaHighlightUntil)
+            physicalMediaCommand = null;
+
         if (activePointer is not null || physicalTouchActive)
             ApplyVolume(volumeGesture.Move(pointerX, pointerY, pointerPressure, elapsed));
         else if (elapsed >= nextVolumePoll)
@@ -100,7 +105,8 @@ public sealed partial class MainWindow : Window
         var time = DateTimeOffset.Now;
         var minute = time.AddTicks(-(time.Ticks % TimeSpan.TicksPerMinute));
         var frame = new BarFrame(layout, minute, volume.Level, volume.Muted, volumeGesture.Panel,
-            lyrics.Frame(clock.Elapsed, !uiSettings.AnimationsEnabled), Editing, lyrics.NowPlaying, lyrics.MediaControls);
+            lyrics.Frame(clock.Elapsed, !uiSettings.AnimationsEnabled), Editing, lyrics.NowPlaying, lyrics.MediaControls,
+            volumeGesture.PressedSlot, physicalMediaCommand);
         if (lastFrame != frame)
         {
             if (lastFrame is not { } previous || previous.Layout != frame.Layout ||
@@ -441,11 +447,11 @@ public sealed partial class MainWindow : Window
 
     private void CancelHardwareTouch()
     {
+        physicalMediaCommand = null;
         if (!physicalTouchActive)
             return;
 
         physicalTouchActive = false;
-        physicalMediaCommand = null;
         volumeGesture.Cancel();
     }
 
@@ -461,6 +467,7 @@ public sealed partial class MainWindow : Window
         pointerY = touch.Y;
         pointerPressure = null;
         var mediaKey = HardwareMediaKey(touch.X, touch.Y);
+        MediaCommand? activatedCommand = null;
         switch (touch.Phase)
         {
             case TouchBarTouchPhase.Pressed:
@@ -475,15 +482,23 @@ public sealed partial class MainWindow : Window
                 break;
             case TouchBarTouchPhase.Released:
                 if (physicalMediaCommand is { } command && command == mediaKey)
-                    _ = lyrics.SendMediaCommandAsync(command);
+                {
+                    physicalMediaHighlightUntil = clock.Elapsed + MediaTapFeedbackDuration;
+                    activatedCommand = command;
+                }
                 else
+                {
+                    physicalMediaCommand = null;
                     ReleaseVolume();
+                }
+
                 physicalTouchActive = false;
-                physicalMediaCommand = null;
                 break;
         }
 
-        Tick();
+        RenderFrame();
+        if (activatedCommand is { } activated)
+            _ = lyrics.SendMediaCommandAsync(activated);
     }
 
     private MediaCommand? HardwareMediaKey(float x, float y)

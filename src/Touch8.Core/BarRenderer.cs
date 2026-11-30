@@ -7,12 +7,13 @@ public readonly record struct NowPlayingFrame(string Title, string Artist, ReadO
 
 public readonly record struct BarFrame(BarLayout Layout, DateTimeOffset Clock, float Volume, bool Muted,
     VolumePanel? VolumePanel, LyricFrame Lyrics, bool Editing = false, NowPlayingFrame? NowPlaying = null,
-    MediaControlsState MediaControls = default);
+    MediaControlsState MediaControls = default, BarSlot? PressedVolumeSlot = null, MediaCommand? PressedMediaKey = null);
 
 public sealed class BarRenderer : IDisposable
 {
     private static readonly SKColor Background = new(0xff07080a);
     private static readonly SKColor Button = new(0xff24262b);
+    private static readonly SKColor PressedButton = new(0xff485865);
     private static readonly SKColor White = new(0xfff2f3f7);
     private static readonly SKColor Secondary = new(0xff818894);
     private static readonly SKColor Accent = new(0xffb6edff);
@@ -42,7 +43,7 @@ public sealed class BarRenderer : IDisposable
             switch (frame.Layout[slot])
             {
                 case BarComponent.Volume:
-                    Rounded(canvas, bounds, 6, Button);
+                    DrawKeyBackground(canvas, bounds, !frame.Editing && frame.PressedVolumeSlot == slot);
                     Speaker(canvas, bounds.MidX, bounds.MidY, frame.Muted || frame.Volume == 0);
                     break;
                 case BarComponent.Clock:
@@ -54,7 +55,7 @@ public sealed class BarRenderer : IDisposable
                     DrawNowPlaying(canvas, bounds, frame.NowPlaying);
                     break;
                 case BarComponent.MediaControls:
-                    DrawMediaControls(canvas, bounds, frame.MediaControls);
+                    DrawMediaControls(canvas, bounds, frame.MediaControls, frame.Editing ? null : frame.PressedMediaKey);
                     break;
                 case BarComponent.Lyrics:
                     DrawLyrics(canvas, bounds, frame.Lyrics);
@@ -69,18 +70,27 @@ public sealed class BarRenderer : IDisposable
         }
 
         if (!frame.Editing && frame.VolumePanel is { } panel)
-            DrawSlider(canvas, BarGeometry.SliderBounds(frame.Layout, panel.Slot), frame.Volume, frame.Muted);
+            DrawSlider(canvas, BarGeometry.SliderBounds(frame.Layout, panel.Slot), frame.Volume, frame.Muted,
+                panel.Dragging);
     }
 
-    private void DrawMediaControls(SKCanvas canvas, SKRect bounds, MediaControlsState controls)
+    private void DrawKeyBackground(SKCanvas canvas, SKRect bounds, bool pressed)
+    {
+        Rounded(canvas, bounds, 6, pressed ? PressedButton : Button);
+        if (pressed)
+            Rounded(canvas, bounds, 6, Accent, outline: true);
+    }
+
+    private void DrawMediaControls(SKCanvas canvas, SKRect bounds, MediaControlsState controls, MediaCommand? pressedKey)
     {
         foreach (var command in MediaKeys)
         {
             var key = BarGeometry.MediaKeyBounds(bounds, command);
-            Rounded(canvas, key, 6, Button);
+            bool enabled = controls.IsEnabled(command);
+            DrawKeyBackground(canvas, key, enabled && pressedKey == command);
             using var restore = new SKAutoCanvasRestore(canvas);
             canvas.Translate(key.MidX, key.MidY);
-            var color = controls.IsEnabled(command) ? White : Secondary;
+            var color = enabled ? White : Secondary;
 
             if (command == MediaCommand.PlayPause && controls.Playing)
             {
@@ -235,7 +245,7 @@ public sealed class BarRenderer : IDisposable
         canvas.DrawText(lyric, left, baseline, SKTextAlign.Left, textFont, Color(Fade(Accent, opacity)));
     }
 
-    private void DrawSlider(SKCanvas canvas, SKRect panel, float volume, bool muted)
+    private void DrawSlider(SKCanvas canvas, SKRect panel, float volume, bool muted, bool dragging)
     {
         var track = BarGeometry.SliderTrack(panel);
         var level = Math.Clamp(volume, 0, 1);
@@ -245,7 +255,7 @@ public sealed class BarRenderer : IDisposable
         Rounded(canvas, track, 2, new SKColor(0xff666c77));
         if (level > 0)
             Rounded(canvas, new(track.Left, track.Top, thumb, track.Bottom), 2, muted ? Secondary : Accent);
-        canvas.DrawCircle(thumb, track.MidY, 4, Color(White));
+        canvas.DrawCircle(thumb, track.MidY, dragging ? 5 : 4, Color(dragging ? Accent : White));
         Text(canvas, $"{MathF.Round(level * 100):0}%", panel.Right - 19, panel.MidY, 10, White);
     }
 
