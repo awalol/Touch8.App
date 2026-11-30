@@ -23,6 +23,8 @@ public sealed class BarRenderer : IDisposable
     private static readonly SKColor Background = new(0xff07080a);
     private static readonly SKColor Button = new(0xff24262b);
     private static readonly SKColor PressedButton = new(0xff485865);
+    private static readonly SKColor TranslucentButton = new(0x36a9b3c2);
+    private static readonly SKColor TranslucentPressedButton = new(0x709fc2d9);
     private static readonly SKColor White = new(0xfff2f3f7);
     private static readonly SKColor Secondary = new(0xff818894);
     private static readonly SKColor Accent = new(0xffb6edff);
@@ -47,19 +49,20 @@ public sealed class BarRenderer : IDisposable
         using var restore = new SKAutoCanvasRestore(canvas);
         canvas.Scale(target.Width / BarGeometry.Width, target.Height / BarGeometry.Height);
         UpdateArtwork(frame.NowPlaying?.Artwork ?? default);
-        DrawBackground(canvas, frame);
+        bool blurred = DrawBackground(canvas, frame);
 
         foreach (var slot in BarLayout.Slots)
         {
             var bounds = BarGeometry.Bounds(frame.Layout, slot, frame.Editing);
+            bool translucent = blurred && slot is BarSlot.Media or BarSlot.Controls or BarSlot.Right;
             switch (frame.Layout[slot])
             {
                 case BarComponent.Volume:
-                    DrawKeyBackground(canvas, bounds, !frame.Editing && frame.PressedVolumeSlot == slot);
+                    DrawKeyBackground(canvas, bounds, !frame.Editing && frame.PressedVolumeSlot == slot, translucent);
                     Speaker(canvas, bounds.MidX, bounds.MidY, frame.Muted || frame.Volume == 0);
                     break;
                 case BarComponent.Clock:
-                    Rounded(canvas, bounds, 6, Button);
+                    DrawKeyBackground(canvas, bounds, pressed: false, translucent);
                     Text(canvas, frame.Clock.ToString("HH:mm", CultureInfo.InvariantCulture),
                         bounds.MidX, bounds.MidY, 13, White);
                     break;
@@ -67,7 +70,8 @@ public sealed class BarRenderer : IDisposable
                     DrawNowPlaying(canvas, bounds, frame.NowPlaying);
                     break;
                 case BarComponent.MediaControls:
-                    DrawMediaControls(canvas, bounds, frame.MediaControls, frame.Editing ? null : frame.PressedMediaKey);
+                    DrawMediaControls(canvas, bounds, frame.MediaControls, frame.Editing ? null : frame.PressedMediaKey,
+                        translucent);
                     break;
                 case BarComponent.Lyrics:
                     DrawLyrics(canvas, bounds, frame.Lyrics, frame.NowPlaying?.Palette);
@@ -86,20 +90,24 @@ public sealed class BarRenderer : IDisposable
                 panel.Dragging);
     }
 
-    private void DrawKeyBackground(SKCanvas canvas, SKRect bounds, bool pressed)
+    private void DrawKeyBackground(SKCanvas canvas, SKRect bounds, bool pressed, bool translucent)
     {
-        Rounded(canvas, bounds, 6, pressed ? PressedButton : Button);
+        var fill = translucent ? TranslucentButton : Button;
+        if (pressed)
+            fill = translucent ? TranslucentPressedButton : PressedButton;
+        Rounded(canvas, bounds, 6, fill);
         if (pressed)
             Rounded(canvas, bounds, 6, Accent, outline: true);
     }
 
-    private void DrawMediaControls(SKCanvas canvas, SKRect bounds, MediaControlsState controls, MediaCommand? pressedKey)
+    private void DrawMediaControls(SKCanvas canvas, SKRect bounds, MediaControlsState controls, MediaCommand? pressedKey,
+        bool translucent)
     {
         foreach (var command in MediaKeys)
         {
             var key = BarGeometry.MediaKeyBounds(bounds, command);
             bool enabled = controls.IsEnabled(command);
-            DrawKeyBackground(canvas, key, enabled && pressedKey == command);
+            DrawKeyBackground(canvas, key, enabled && pressedKey == command, translucent);
             using var restore = new SKAutoCanvasRestore(canvas);
             canvas.Translate(key.MidX, key.MidY);
             var color = enabled ? White : Secondary;
@@ -146,17 +154,18 @@ public sealed class BarRenderer : IDisposable
         }
     }
 
-    private void DrawBackground(SKCanvas canvas, BarFrame frame)
+    private bool DrawBackground(SKCanvas canvas, BarFrame frame)
     {
         canvas.Clear(frame.Background == BarBackground.ArtworkColor
             ? frame.NowPlaying?.Palette?.Background ?? Background
             : Background);
 
-        if (frame.Background == BarBackground.BlurredArtwork && artwork is { } image)
-        {
-            blurredArtwork ??= CreateBlurredArtwork(image);
-            canvas.DrawImage(blurredArtwork, BarBounds, LinearSampling);
-        }
+        if (frame.Background != BarBackground.BlurredArtwork || artwork is not { } image)
+            return false;
+
+        blurredArtwork ??= CreateBlurredArtwork(image);
+        canvas.DrawImage(blurredArtwork, BarBounds, LinearSampling);
+        return true;
     }
 
     private static SKImage CreateBlurredArtwork(SKImage image)
