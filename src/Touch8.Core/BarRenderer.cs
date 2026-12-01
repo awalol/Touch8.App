@@ -26,7 +26,7 @@ public sealed class BarRenderer : IDisposable
     private const float NowPlayingTitleSize = 12.5f;
     private const float NowPlayingArtistSize = 9.5f;
     private const float PlaybackTextGap = 6;
-    private static readonly SKColor Background = new(0xff07080a);
+    private static readonly SKColor Background = SKColors.Black;
     private static readonly SKColor Button = new(0xff24262b);
     private static readonly SKColor PressedButton = new(0xff485865);
     private static readonly SKColor TranslucentButton = new(0x36a9b3c2);
