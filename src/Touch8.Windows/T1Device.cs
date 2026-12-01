@@ -70,6 +70,13 @@ internal static class T1Device
             throw new Win32Exception(Marshal.GetLastPInvokeError());
     }
 
+    internal static void ClearDisplay(SafeFileHandle handle)
+    {
+        const uint clearFramebuffer = 0x8086a008;
+        if (!DeviceIoControl(handle, clearFramebuffer, null, 0, 0, 0, out _, 0))
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+    }
+
     internal static void ValidateTouchReport(SafeFileHandle handle)
     {
         if (!HidD_GetPreparsedData(handle, out nint data))
@@ -103,7 +110,7 @@ internal static class T1Device
 
     [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[] input, int length,
+    private static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[]? input, int length,
         nint output, int capacity, out uint returned, nint overlapped);
 
     [DllImport("hid.dll", ExactSpelling = true, SetLastError = true)]

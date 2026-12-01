@@ -36,8 +36,10 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer timer;
     private AnimationTimer? animationTimer;
     private readonly T1TouchBar touchBar;
+    private readonly DisplayIdleWatchdog displayWatchdog;
     private BarLayout layout;
     private BarBackground background;
+    private int screenOffSeconds;
     private SystemVolume? audio;
     private VolumeState volume;
     private bool volumeAvailable;
@@ -52,6 +54,7 @@ public sealed partial class MainWindow : Window
     private Pointer? activePointer;
     private bool displayConnected;
     private bool physicalTouchActive;
+    private bool wakeTouchActive;
     private MediaCommand? physicalMediaCommand;
     private TimeSpan physicalMediaHighlightUntil;
     private float pointerX;
@@ -65,10 +68,13 @@ public sealed partial class MainWindow : Window
 
     public MainWindow()
     {
-        (layout, background, lyricSources, lyrics.SweepLineOnlyLyrics) = LayoutSettings.Load();
+        (layout, background, lyricSources, lyrics.SweepLineOnlyLyrics, screenOffSeconds) = LayoutSettings.Load();
         InitializeComponent();
         BackgroundOptions.SelectedIndex = (int)background;
         LineLyricSweep.IsOn = lyrics.SweepLineOnlyLyrics;
+        ScreenOffTimeout.Minimum = 0;
+        ScreenOffTimeout.Maximum = LayoutSettings.MaxScreenOffSeconds;
+        ScreenOffTimeout.Value = screenOffSeconds;
         InitializeLyricSources();
         if (AppWindowTitleBar.IsCustomizationSupported())
             AppWindow.TitleBar.PreferredTheme = TitleBarTheme.Dark;
@@ -84,11 +90,15 @@ public sealed partial class MainWindow : Window
         timer.Interval = FrameInterval;
         timer.Tick += (_, _) => RenderFrame();
         animationTimer = AnimationTimer.TryCreate(queue, RenderFrame);
+        displayWatchdog = new(queue, () => physicalTouchActive || wakeTouchActive || activePointer is not null,
+            touchBar.SetDisplaySleeping);
+        displayWatchdog.SetTimeout(TimeSpan.FromSeconds(screenOffSeconds));
         BackgroundOptions.SelectionChanged += BackgroundChanged;
         LineLyricSweep.Toggled += LineLyricSweepChanged;
+        ScreenOffTimeout.ValueChanged += ScreenOffTimeoutChanged;
         timer.Start();
         Closed += OnClosed;
-        _ = lyrics.PollAsync();
+        _ = lyrics.PollAsync(displayWatchdog.ResetActivity);
         RenderFrame();
     }
 
@@ -104,7 +114,7 @@ public sealed partial class MainWindow : Window
         {
             touchBar.Show(frame);
             bool lyricSweep = lyrics.HasMovingLyrics && frame.Lyrics.Current is { HighlightWholeLine: false };
-            SetHardwareAnimation(displayConnected && (frame.BackgroundFade is not null ||
+            SetHardwareAnimation(displayConnected && !displayWatchdog.IsSleeping && (frame.BackgroundFade is not null ||
                 frame.VolumePanel is { Progress: < 1 } ||
                 frame.PlaybackProgress is { Animating: true } ||
                 (HasLyrics && (lyricSweep || frame.Lyrics.Previous is not null))));
@@ -250,7 +260,11 @@ public sealed partial class MainWindow : Window
         foreach (var command in Enum.GetValues<MediaCommand>())
         {
             var button = new Button { Style = (Style)Application.Current.Resources["HitTargetStyle"] };
-            button.Click += async (_, _) => await lyrics.SendMediaCommandAsync(command);
+            button.Click += async (_, _) =>
+            {
+                displayWatchdog.ResetActivity();
+                await lyrics.SendMediaCommandAsync(command);
+            };
             MediaTargets.Children.Add(button);
             mediaTargets.Add(command, button);
         }
@@ -498,12 +512,52 @@ public sealed partial class MainWindow : Window
         RenderFrame();
     }
 
+    private void ScreenOffTimeoutChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
+    {
+        if (closed)
+            return;
+
+        var seconds = double.IsFinite(args.NewValue)
+            ? (int)Math.Round(Math.Clamp(args.NewValue, 0, LayoutSettings.MaxScreenOffSeconds))
+            : screenOffSeconds;
+        bool changed = seconds != screenOffSeconds;
+        screenOffSeconds = seconds;
+        if (sender.Value != seconds)
+            sender.Value = seconds;
+        if (!changed)
+            return;
+
+        displayWatchdog.SetTimeout(TimeSpan.FromSeconds(seconds));
+        SaveSettings("无法保存自动息屏时间。");
+    }
+
+    private void PagePointerPressed(object sender, PointerRoutedEventArgs args)
+    {
+        if (FocusManager.GetFocusedElement(PageRoot.XamlRoot) is not DependencyObject focused ||
+            !IsWithin(focused, ScreenOffTimeout) ||
+            args.OriginalSource is DependencyObject source && IsWithin(source, ScreenOffTimeout))
+            return;
+
+        PageRoot.Focus(FocusState.Pointer);
+    }
+
+    private static bool IsWithin(DependencyObject element, DependencyObject ancestor)
+    {
+        for (DependencyObject? current = element; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current == ancestor)
+                return true;
+        }
+
+        return false;
+    }
+
     private void SaveSettings(string failureMessage, InfoBar? notice = null)
     {
         notice ??= SettingsNotice;
         try
         {
-            LayoutSettings.Save(layout, background, lyricSources, lyrics.SweepLineOnlyLyrics);
+            LayoutSettings.Save(layout, background, lyricSources, lyrics.SweepLineOnlyLyrics, screenOffSeconds);
             SettingsNotice.IsOpen = false;
             SettingsNotice.Visibility = Visibility.Collapsed;
             LyricSettingsNotice.IsOpen = false;
@@ -539,7 +593,7 @@ public sealed partial class MainWindow : Window
     private void PreviewPointerPressed(object sender, PointerRoutedEventArgs args)
     {
         var point = args.GetCurrentPoint(PlaySurface);
-        if (activePointer is not null || physicalTouchActive || !point.IsInContact ||
+        if (activePointer is not null || physicalTouchActive || wakeTouchActive || !point.IsInContact ||
             (point.PointerDeviceType == PointerDeviceType.Mouse && !point.Properties.IsLeftButtonPressed))
             return;
 
@@ -547,6 +601,7 @@ public sealed partial class MainWindow : Window
         if (PlaySurface.CapturePointer(args.Pointer))
         {
             activePointer = args.Pointer;
+            displayWatchdog.ResetActivity();
             PressPlaybackSurface();
             Tick();
             args.Handled = true;
@@ -568,6 +623,7 @@ public sealed partial class MainWindow : Window
         if (activePointer?.PointerId != args.Pointer.PointerId)
             return;
 
+        displayWatchdog.ResetActivity();
         UpdatePointer(args.GetCurrentPoint(PlaySurface));
         ReleasePlaybackSurface();
         activePointer = null;
@@ -737,6 +793,7 @@ public sealed partial class MainWindow : Window
     private void CancelHardwareTouch()
     {
         physicalMediaCommand = null;
+        wakeTouchActive = false;
         if (!physicalTouchActive)
             return;
 
@@ -750,8 +807,16 @@ public sealed partial class MainWindow : Window
         if (closed || !displayConnected || activePointer is not null)
             return;
 
-        if (touch.Phase != TouchBarTouchPhase.Pressed && !physicalTouchActive)
+        if (touch.Phase != TouchBarTouchPhase.Pressed && !physicalTouchActive && !wakeTouchActive)
             return;
+
+        bool wasSleeping = displayWatchdog.IsSleeping;
+        displayWatchdog.ResetActivity();
+        if (wasSleeping || wakeTouchActive)
+        {
+            wakeTouchActive = touch.Phase != TouchBarTouchPhase.Released;
+            return;
+        }
 
         pointerX = touch.X;
         pointerY = touch.Y;
@@ -843,6 +908,7 @@ public sealed partial class MainWindow : Window
     {
         closed = true;
         timer.Stop();
+        displayWatchdog.Dispose();
         animationTimer?.Dispose();
         SetPreviewAnimating(false);
         if (previewRoot is not null)

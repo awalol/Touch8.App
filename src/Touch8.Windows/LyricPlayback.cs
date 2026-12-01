@@ -65,10 +65,11 @@ public sealed class LyricPlayback : IDisposable
         return animation.Update(onlineDocument, Position, elapsed, message, reduceMotion, SweepLineOnlyLyrics);
     }
 
-    public async Task PollAsync()
+    public async Task PollAsync(Action? onPlaybackActivity = null)
     {
         var cancellationToken = lifetime.Token;
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(600));
+        PlaybackSnapshot? previous = null;
         try
         {
             do
@@ -80,6 +81,9 @@ public sealed class LyricPlayback : IDisposable
                     timeline.Observe(current, DateTimeOffset.UtcNow, Stopwatch.GetTimestamp());
                     sessionReadable = true;
                     RefreshTrack(current?.Track, cancellationToken);
+                    if (current is not null && current.HasActivitySince(previous))
+                        onPlaybackActivity?.Invoke();
+                    previous = current;
                 }
                 catch (Exception exception) when (exception is COMException or UnauthorizedAccessException)
                 {

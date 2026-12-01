@@ -20,6 +20,10 @@ public sealed record PlaybackSnapshot(Track Track, TimeSpan Position, DateTimeOf
     public bool IsSameTrack(PlaybackSnapshot? other) =>
         other is not null && Track == other.Track && Equals(Session, other.Session);
 
+    internal bool HasActivitySince(PlaybackSnapshot? previous) =>
+        previous is null || !IsSameTrack(previous) || Position != previous.Position ||
+        Playing != previous.Playing || Rate != previous.Rate;
+
     public TimeSpan ClampSeekPosition(TimeSpan position) => SeekRange is { } range
         ? TimeSpan.FromTicks(Math.Clamp(position.Ticks, range.Minimum.Ticks, range.Maximum.Ticks))
         : position;

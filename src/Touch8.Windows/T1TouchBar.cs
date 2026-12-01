@@ -14,6 +14,7 @@ public sealed class T1TouchBar : IAsyncDisposable
     private readonly Task touchWorker;
     private FrameSnapshot? latest;
     private int framePending;
+    private bool displaySleeping;
 
     public T1TouchBar(Action<bool, string> displayStatus, Action<bool, string> touchStatus,
         Action<TouchBarTouch> touch)
@@ -29,6 +30,18 @@ public sealed class T1TouchBar : IAsyncDisposable
             return;
 
         Volatile.Write(ref latest, new(displayFrame));
+        if (!Volatile.Read(ref displaySleeping))
+            SignalDisplay();
+    }
+
+    public void SetDisplaySleeping(bool sleeping)
+    {
+        Volatile.Write(ref displaySleeping, sleeping);
+        SignalDisplay();
+    }
+
+    private void SignalDisplay()
+    {
         if (Interlocked.Exchange(ref framePending, 1) == 0)
             frameAvailable.Release();
     }
@@ -48,25 +61,40 @@ public sealed class T1TouchBar : IAsyncDisposable
             using var buffer = new T1FrameBuffer();
             BarFrame? rendered = null;
             long lastTransfer = 0;
+            bool blanked = false;
+            bool connected = false;
             while (!token.IsCancellationRequested)
             {
-                if (Volatile.Read(ref latest) is { } snapshot)
+                bool sleeping = Volatile.Read(ref displaySleeping);
+                if (sleeping)
+                {
+                    if (!blanked)
+                    {
+                        T1Device.ClearDisplay(handle);
+                        blanked = true;
+                        rendered = null;
+                    }
+                }
+                else if (Volatile.Read(ref latest) is { } snapshot)
                 {
                     bool full = rendered is null || Stopwatch.GetElapsedTime(lastTransfer) >= RefreshInterval;
                     if (full || rendered != snapshot.Frame)
                     {
                         if (buffer.Send(handle, snapshot.Frame, full))
-                        {
                             lastTransfer = Stopwatch.GetTimestamp();
-                            if (rendered is null)
-                                status(true, "已连接（2170 × 60）");
-                        }
 
                         rendered = snapshot.Frame;
+                        blanked = false;
                     }
                 }
 
-                if (await frameAvailable.WaitAsync(RefreshInterval, token))
+                if (!connected && (blanked || rendered is not null))
+                {
+                    connected = true;
+                    status(true, "已连接（2170 × 60）");
+                }
+
+                if (await frameAvailable.WaitAsync(sleeping ? Timeout.InfiniteTimeSpan : RefreshInterval, token))
                     Volatile.Write(ref framePending, 0);
             }
         }, token);
