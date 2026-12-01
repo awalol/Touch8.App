@@ -20,12 +20,22 @@ internal sealed class T1FrameBuffer : IDisposable
     internal T1FrameBuffer() =>
         BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(8), 0x52474241);
 
-    internal bool Send(SafeFileHandle handle, BarFrame frame, bool full)
+    internal bool Send(SafeFileHandle handle, BarFrame frame, bool full, float brightness)
     {
         using (var canvas = new SKCanvas(current))
             renderer.Draw(canvas, new(Width, Height), frame);
 
         var pixels = current.GetPixelSpan();
+        if (brightness < 1)
+        {
+            for (int pixel = 0; pixel < pixels.Length; pixel += 4)
+            {
+                pixels[pixel] = (byte)(pixels[pixel] * brightness);
+                pixels[pixel + 1] = (byte)(pixels[pixel + 1] * brightness);
+                pixels[pixel + 2] = (byte)(pixels[pixel + 2] * brightness);
+            }
+        }
+
         var bounds = full ? new SKRectI(0, 0, Width, Height) : ChangedBounds(pixels, previous.GetPixelSpan());
         if (bounds.IsEmpty)
             return false;

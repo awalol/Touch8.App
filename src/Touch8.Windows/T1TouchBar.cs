@@ -8,6 +8,8 @@ public sealed class T1TouchBar : IAsyncDisposable
 {
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan BrightnessTransitionDuration = TimeSpan.FromMilliseconds(400);
+    private static readonly TimeSpan BrightnessAnimationInterval = TimeSpan.FromMilliseconds(16);
     private readonly CancellationTokenSource stop = new();
     private readonly SemaphoreSlim frameAvailable = new(0, 1);
     private readonly Task displayWorker;
@@ -63,10 +65,39 @@ public sealed class T1TouchBar : IAsyncDisposable
             long lastTransfer = 0;
             bool blanked = false;
             bool connected = false;
+            bool fadingToSleep = false;
+            bool transitionActive = false;
+            long transitionStarted = 0;
+            float transitionStartBrightness = 1;
+            float brightness = 1;
             while (!token.IsCancellationRequested)
             {
                 bool sleeping = Volatile.Read(ref displaySleeping);
-                if (sleeping)
+                if (sleeping != fadingToSleep)
+                {
+                    fadingToSleep = sleeping;
+                    transitionStartBrightness = brightness;
+                    transitionStarted = Stopwatch.GetTimestamp();
+                    transitionActive = true;
+                }
+
+                if (transitionActive)
+                {
+                    double progress = Math.Clamp(
+                        Stopwatch.GetElapsedTime(transitionStarted).TotalMilliseconds /
+                        BrightnessTransitionDuration.TotalMilliseconds, 0, 1);
+                    double easedProgress = progress * progress * (3 - 2 * progress);
+                    float targetBrightness = fadingToSleep ? 0 : 1;
+                    brightness = transitionStartBrightness +
+                        (targetBrightness - transitionStartBrightness) * (float)easedProgress;
+                    if (progress >= 1)
+                    {
+                        brightness = targetBrightness;
+                        transitionActive = false;
+                    }
+                }
+
+                if (sleeping && !transitionActive)
                 {
                     if (!blanked)
                     {
@@ -78,9 +109,9 @@ public sealed class T1TouchBar : IAsyncDisposable
                 else if (Volatile.Read(ref latest) is { } snapshot)
                 {
                     bool full = rendered is null || Stopwatch.GetElapsedTime(lastTransfer) >= RefreshInterval;
-                    if (full || rendered != snapshot.Frame)
+                    if (full || rendered != snapshot.Frame || transitionActive)
                     {
-                        if (buffer.Send(handle, snapshot.Frame, full))
+                        if (buffer.Send(handle, snapshot.Frame, full, brightness))
                             lastTransfer = Stopwatch.GetTimestamp();
 
                         rendered = snapshot.Frame;
@@ -94,7 +125,10 @@ public sealed class T1TouchBar : IAsyncDisposable
                     status(true, "已连接（2170 × 60）");
                 }
 
-                if (await frameAvailable.WaitAsync(sleeping ? Timeout.InfiniteTimeSpan : RefreshInterval, token))
+                var waitInterval = transitionActive
+                    ? BrightnessAnimationInterval
+                    : sleeping ? Timeout.InfiniteTimeSpan : RefreshInterval;
+                if (await frameAvailable.WaitAsync(waitInterval, token))
                     Volatile.Write(ref framePending, 0);
             }
         }, token);
