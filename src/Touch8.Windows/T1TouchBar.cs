@@ -10,6 +10,8 @@ public sealed class T1TouchBar : IAsyncDisposable
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan BrightnessTransitionDuration = TimeSpan.FromMilliseconds(400);
     private static readonly TimeSpan BrightnessAnimationInterval = TimeSpan.FromMilliseconds(16);
+    private static readonly TimeSpan HalfBrightnessPause = TimeSpan.FromMilliseconds(700);
+    private const float PreSleepBrightness = 0.5f;
     private readonly CancellationTokenSource stop = new();
     private readonly SemaphoreSlim frameAvailable = new(0, 1);
     private readonly Task displayWorker;
@@ -67,7 +69,10 @@ public sealed class T1TouchBar : IAsyncDisposable
             bool connected = false;
             bool fadingToSleep = false;
             bool transitionActive = false;
+            bool waitingBeforeBlack = false;
+            bool fadingToBlack = false;
             long transitionStarted = 0;
+            long halfBrightnessStarted = 0;
             float transitionStartBrightness = 1;
             float brightness = 1;
             while (!token.IsCancellationRequested)
@@ -79,6 +84,18 @@ public sealed class T1TouchBar : IAsyncDisposable
                     transitionStartBrightness = brightness;
                     transitionStarted = Stopwatch.GetTimestamp();
                     transitionActive = true;
+                    waitingBeforeBlack = false;
+                    fadingToBlack = false;
+                }
+
+                if (sleeping && waitingBeforeBlack &&
+                    Stopwatch.GetElapsedTime(halfBrightnessStarted) >= HalfBrightnessPause)
+                {
+                    waitingBeforeBlack = false;
+                    fadingToBlack = true;
+                    transitionStartBrightness = brightness;
+                    transitionStarted = Stopwatch.GetTimestamp();
+                    transitionActive = true;
                 }
 
                 if (transitionActive)
@@ -87,17 +104,22 @@ public sealed class T1TouchBar : IAsyncDisposable
                         Stopwatch.GetElapsedTime(transitionStarted).TotalMilliseconds /
                         BrightnessTransitionDuration.TotalMilliseconds, 0, 1);
                     double easedProgress = progress * progress * (3 - 2 * progress);
-                    float targetBrightness = fadingToSleep ? 0 : 1;
+                    float targetBrightness = fadingToBlack ? 0 : fadingToSleep ? PreSleepBrightness : 1;
                     brightness = transitionStartBrightness +
                         (targetBrightness - transitionStartBrightness) * (float)easedProgress;
                     if (progress >= 1)
                     {
                         brightness = targetBrightness;
                         transitionActive = false;
+                        if (fadingToSleep && !fadingToBlack)
+                        {
+                            waitingBeforeBlack = true;
+                            halfBrightnessStarted = Stopwatch.GetTimestamp();
+                        }
                     }
                 }
 
-                if (sleeping && !transitionActive)
+                if (sleeping && !transitionActive && !waitingBeforeBlack)
                 {
                     if (!blanked)
                     {
@@ -127,7 +149,11 @@ public sealed class T1TouchBar : IAsyncDisposable
 
                 var waitInterval = transitionActive
                     ? BrightnessAnimationInterval
-                    : sleeping ? Timeout.InfiniteTimeSpan : RefreshInterval;
+                    : waitingBeforeBlack
+                        ? HalfBrightnessPause - Stopwatch.GetElapsedTime(halfBrightnessStarted)
+                        : sleeping ? Timeout.InfiniteTimeSpan : RefreshInterval;
+                if (waitInterval < TimeSpan.Zero)
+                    waitInterval = TimeSpan.Zero;
                 if (await frameAvailable.WaitAsync(waitInterval, token))
                     Volatile.Write(ref framePending, 0);
             }
