@@ -91,7 +91,7 @@ public sealed partial class MainWindow : Window
         timer.Tick += (_, _) => RenderFrame();
         animationTimer = AnimationTimer.TryCreate(queue, RenderFrame);
         displayWatchdog = new(queue, () => physicalTouchActive || wakeTouchActive || activePointer is not null,
-            touchBar.SetDisplaySleeping);
+            touchBar.SetDisplayState);
         displayWatchdog.SetTimeout(TimeSpan.FromSeconds(screenOffSeconds));
         BackgroundOptions.SelectionChanged += BackgroundChanged;
         LineLyricSweep.Toggled += LineLyricSweepChanged;

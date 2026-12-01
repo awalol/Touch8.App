@@ -4,13 +4,19 @@ using Touch8.Core;
 
 namespace Touch8.Windows;
 
+public enum TouchBarDisplayState
+{
+    Awake,
+    Dimmed,
+    Sleeping
+}
+
 public sealed class T1TouchBar : IAsyncDisposable
 {
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan BrightnessTransitionDuration = TimeSpan.FromMilliseconds(400);
     private static readonly TimeSpan BrightnessAnimationInterval = TimeSpan.FromMilliseconds(16);
-    private static readonly TimeSpan HalfBrightnessPause = TimeSpan.FromMilliseconds(700);
     private const float PreSleepBrightness = 0.5f;
     private readonly CancellationTokenSource stop = new();
     private readonly SemaphoreSlim frameAvailable = new(0, 1);
@@ -18,7 +24,7 @@ public sealed class T1TouchBar : IAsyncDisposable
     private readonly Task touchWorker;
     private FrameSnapshot? latest;
     private int framePending;
-    private bool displaySleeping;
+    private int displayState;
 
     public T1TouchBar(Action<bool, string> displayStatus, Action<bool, string> touchStatus,
         Action<TouchBarTouch> touch)
@@ -34,13 +40,13 @@ public sealed class T1TouchBar : IAsyncDisposable
             return;
 
         Volatile.Write(ref latest, new(displayFrame));
-        if (!Volatile.Read(ref displaySleeping))
+        if (Volatile.Read(ref displayState) != (int)TouchBarDisplayState.Sleeping)
             SignalDisplay();
     }
 
-    public void SetDisplaySleeping(bool sleeping)
+    public void SetDisplayState(TouchBarDisplayState state)
     {
-        Volatile.Write(ref displaySleeping, sleeping);
+        Volatile.Write(ref displayState, (int)state);
         SignalDisplay();
     }
 
@@ -67,32 +73,17 @@ public sealed class T1TouchBar : IAsyncDisposable
             long lastTransfer = 0;
             bool blanked = false;
             bool connected = false;
-            bool fadingToSleep = false;
+            var transitionTargetState = TouchBarDisplayState.Awake;
             bool transitionActive = false;
-            bool waitingBeforeBlack = false;
-            bool fadingToBlack = false;
             long transitionStarted = 0;
-            long halfBrightnessStarted = 0;
             float transitionStartBrightness = 1;
             float brightness = 1;
             while (!token.IsCancellationRequested)
             {
-                bool sleeping = Volatile.Read(ref displaySleeping);
-                if (sleeping != fadingToSleep)
+                var state = (TouchBarDisplayState)Volatile.Read(ref displayState);
+                if (state != transitionTargetState)
                 {
-                    fadingToSleep = sleeping;
-                    transitionStartBrightness = brightness;
-                    transitionStarted = Stopwatch.GetTimestamp();
-                    transitionActive = true;
-                    waitingBeforeBlack = false;
-                    fadingToBlack = false;
-                }
-
-                if (sleeping && waitingBeforeBlack &&
-                    Stopwatch.GetElapsedTime(halfBrightnessStarted) >= HalfBrightnessPause)
-                {
-                    waitingBeforeBlack = false;
-                    fadingToBlack = true;
+                    transitionTargetState = state;
                     transitionStartBrightness = brightness;
                     transitionStarted = Stopwatch.GetTimestamp();
                     transitionActive = true;
@@ -104,22 +95,22 @@ public sealed class T1TouchBar : IAsyncDisposable
                         Stopwatch.GetElapsedTime(transitionStarted).TotalMilliseconds /
                         BrightnessTransitionDuration.TotalMilliseconds, 0, 1);
                     double easedProgress = progress * progress * (3 - 2 * progress);
-                    float targetBrightness = fadingToBlack ? 0 : fadingToSleep ? PreSleepBrightness : 1;
+                    float targetBrightness = state switch
+                    {
+                        TouchBarDisplayState.Dimmed => PreSleepBrightness,
+                        TouchBarDisplayState.Sleeping => 0,
+                        _ => 1
+                    };
                     brightness = transitionStartBrightness +
                         (targetBrightness - transitionStartBrightness) * (float)easedProgress;
                     if (progress >= 1)
                     {
                         brightness = targetBrightness;
                         transitionActive = false;
-                        if (fadingToSleep && !fadingToBlack)
-                        {
-                            waitingBeforeBlack = true;
-                            halfBrightnessStarted = Stopwatch.GetTimestamp();
-                        }
                     }
                 }
 
-                if (sleeping && !transitionActive && !waitingBeforeBlack)
+                if (state == TouchBarDisplayState.Sleeping && !transitionActive)
                 {
                     if (!blanked)
                     {
@@ -149,11 +140,7 @@ public sealed class T1TouchBar : IAsyncDisposable
 
                 var waitInterval = transitionActive
                     ? BrightnessAnimationInterval
-                    : waitingBeforeBlack
-                        ? HalfBrightnessPause - Stopwatch.GetElapsedTime(halfBrightnessStarted)
-                        : sleeping ? Timeout.InfiniteTimeSpan : RefreshInterval;
-                if (waitInterval < TimeSpan.Zero)
-                    waitInterval = TimeSpan.Zero;
+                    : state == TouchBarDisplayState.Sleeping ? Timeout.InfiniteTimeSpan : RefreshInterval;
                 if (await frameAvailable.WaitAsync(waitInterval, token))
                     Volatile.Write(ref framePending, 0);
             }
