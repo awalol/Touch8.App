@@ -1,5 +1,8 @@
 # Touch8 GUI for Windows
 
+<img width="919" height="54" alt="image" src="https://github.com/user-attachments/assets/c2287c7b-73ea-4a82-87b0-1618ec07f4e9" />
+<img width="917" height="53" alt="image" src="https://github.com/user-attachments/assets/1204aa96-1ff4-4abd-bfa5-8a299eb28aa4" />
+
 [English](README.md) | 简体中文
 
 Touch8 是面向 MacBook Touch Bar 的 Windows 用户态应用。WinUI 3 界面可以编辑布局、在桌面试用，并将同一套画面和控制接到 T1 Touch Bar。
