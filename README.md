@@ -1,5 +1,8 @@
 # Touch8 GUI for Windows
 
+<img width="919" height="54" alt="image" src="https://github.com/user-attachments/assets/c2287c7b-73ea-4a82-87b0-1618ec07f4e9" />
+<img width="917" height="53" alt="image" src="https://github.com/user-attachments/assets/1204aa96-1ff4-4abd-bfa5-8a299eb28aa4" />
+
 English | [简体中文](README.zh.md)
 
 Touch8 is a Windows user-mode application for the MacBook Touch Bar. Its WinUI 3 interface lets you edit and try out a layout on your desktop, then use the same visuals and controls on a physical T1 Touch Bar.
